@@ -25,6 +25,8 @@ const {
   getProfiles,
   switchProfile,
   switchToBuyer,
+  convertProviderToBusiness,
+  convertBusinessToProvider,
 } = require("./auth.controller.js");
 const authMiddleware = require("../../../middleware/authMiddleware.js");
 const {
@@ -759,5 +761,60 @@ router.post("/switch-profile", authMiddleware, switchProfile);
  *         description: An unlinked buyer profile or conflicting phone number already exists
  */
 router.post("/switch-to-buyer", authMiddleware, switchToBuyer);
+
+/**
+ * @swagger
+ * /api/v1/auth/convert-provider-to-business:
+ *   post:
+ *     summary: Convert the authenticated provider account to a business account
+ *     description: Creates a business profile, retires the provider profile, moves its wallet, and restarts business KYC.
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [BusinessName, BusinessAddress, cacFile]
+ *             properties:
+ *               BusinessName:
+ *                 type: string
+ *               BusinessAddress:
+ *                 type: string
+ *               cacFile:
+ *                 type: string
+ *                 description: URL of the uploaded CAC certificate
+ *     responses:
+ *       200:
+ *         description: Account converted; response contains business-scoped access and refresh tokens
+ *       400:
+ *         description: Required business information is missing
+ *       403:
+ *         description: Authenticated account is not an email-verified provider
+ *       409:
+ *         description: A business account already exists for this email or phone
+ */
+router.post('/convert-provider-to-business', authMiddleware, convertProviderToBusiness);
+
+/**
+ * @swagger
+ * /api/v1/auth/convert-business-to-provider:
+ *   post:
+ *     summary: Convert the authenticated business account to a provider account
+ *     description: Creates a provider profile, retires the business profile, moves its wallet, and restarts provider KYC. Conversion is blocked while the business has active bookings or staff.
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Account converted; response contains provider-scoped access and refresh tokens
+ *       403:
+ *         description: Authenticated account is not an email-verified business owner
+ *       409:
+ *         description: The business has active bookings, staff, or a conflicting provider account
+ */
+router.post('/convert-business-to-provider', authMiddleware, convertBusinessToProvider);
 
 module.exports = router;
