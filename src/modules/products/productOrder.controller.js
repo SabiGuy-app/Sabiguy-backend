@@ -828,10 +828,55 @@ const getAllOrdersForAdmin = async (req, res) => {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const fulfillmentType = typeof req.query.fulfillmentType === 'string' ? req.query.fulfillmentType.trim() : '';
+    const sellerType = typeof req.query.sellerType === 'string' ? req.query.sellerType.trim() : '';
+    const paymentMethod = typeof req.query.paymentMethod === 'string' ? req.query.paymentMethod.trim() : '';
+    const buyerId = typeof req.query.buyerId === 'string' ? req.query.buyerId.trim() : '';
+    const sellerId = typeof req.query.sellerId === 'string' ? req.query.sellerId.trim() : '';
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const fromDate = typeof req.query.fromDate === 'string' ? new Date(req.query.fromDate) : null;
+    const toDate = typeof req.query.toDate === 'string' ? new Date(req.query.toDate) : null;
     if (status && !PRODUCT_ORDER_STATUSES.includes(status)) {
       return res.status(400).json({ success: false, message: `status must be one of: ${PRODUCT_ORDER_STATUSES.join(', ')}` });
     }
-    const filter = status ? { status } : {};
+    if (fulfillmentType && !['delivery', 'pickup'].includes(fulfillmentType)) {
+      return res.status(400).json({ success: false, message: 'fulfillmentType must be delivery or pickup' });
+    }
+    if (sellerType && !['provider', 'business'].includes(sellerType)) {
+      return res.status(400).json({ success: false, message: 'sellerType must be provider or business' });
+    }
+    if (paymentMethod && !['paystack', 'wallet'].includes(paymentMethod)) {
+      return res.status(400).json({ success: false, message: 'paymentMethod must be paystack or wallet' });
+    }
+    if (buyerId && !mongoose.isValidObjectId(buyerId)) {
+      return res.status(400).json({ success: false, message: 'buyerId must be a valid ID' });
+    }
+    if (sellerId && !mongoose.isValidObjectId(sellerId)) {
+      return res.status(400).json({ success: false, message: 'sellerId must be a valid ID' });
+    }
+    if ((fromDate && Number.isNaN(fromDate.getTime())) || (toDate && Number.isNaN(toDate.getTime()))) {
+      return res.status(400).json({ success: false, message: 'fromDate and toDate must be valid dates' });
+    }
+    if (fromDate && toDate && fromDate > toDate) {
+      return res.status(400).json({ success: false, message: 'fromDate must be earlier than or equal to toDate' });
+    }
+
+    const filter = {};
+    if (status) filter.status = status;
+    if (fulfillmentType) filter.fulfillmentType = fulfillmentType;
+    if (sellerType) filter.sellerType = sellerType;
+    if (paymentMethod === 'wallet') filter.paymentMethod = 'wallet';
+    if (paymentMethod === 'paystack') {
+      filter.$or = [{ paymentMethod: 'paystack' }, { paymentMethod: { $exists: false } }];
+    }
+    if (buyerId) filter.buyer = buyerId;
+    if (sellerId) filter.seller = sellerId;
+    if (search) filter.orderNumber = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+    if (fromDate || toDate) {
+      filter.createdAt = {};
+      if (fromDate) filter.createdAt.$gte = fromDate;
+      if (toDate) filter.createdAt.$lte = toDate;
+    }
     const [orders, total] = await Promise.all([
       ProductOrder.find(filter)
         .populate('buyer', 'fullName email phoneNumber')

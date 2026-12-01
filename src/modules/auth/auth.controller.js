@@ -4,9 +4,12 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const axios = require('axios');
 const Provider = require('../../../models/ServiceProvider');
+const BusinessOwner = require('../business/business.model');
+const Wallet = require('../wallet/Wallet.model');
 const Buyer = require('../../../models/ServiceUser');
 const Admin = require('../admin/Admin.model');
 const Staff = require('../business/staff.model');
+const Booking = require('../bookings/Bookings.model');
 const { getPublicStaffStatus } = require('../business/staff-presence');
 const authService = require('./auth.service');
 const AccountLink = require('./accountLink.model');
@@ -60,7 +63,7 @@ const findUserAcrossRoles = async (email, roles = authRoles) => {
       email,
       role === 'admin' ? { includePassword: true } : undefined,
     );
-    if (user) return { user, role };
+    if (user && !user.isDeleted && user.isActive !== false) return { user, role };
   }
 
   return { user: null, role: null };
@@ -107,7 +110,7 @@ const findUserByAppleId = async (appleId, roles = [
     const Model = roleModelMap[role];
     if (!Model) continue;
     const user = await Model.findOne({ appleId });
-    if (user) return { user, role };
+    if (user && !user.isDeleted && user.isActive !== false) return { user, role };
   }
   return { user: null, role: null };
 };
@@ -1122,7 +1125,7 @@ exports.login = async (req, res) => {
       );
       const matchingCandidates = [];
       for (const candidate of candidates) {
-        if (!candidate.user || (candidate.user.isGoogleUser || candidate.user.isAppleUser) && !candidate.user.password) continue;
+        if (!candidate.user || candidate.user.isDeleted || candidate.user.isActive === false || (candidate.user.isGoogleUser || candidate.user.isAppleUser) && !candidate.user.password) continue;
         if (await passwordHelper.compare(password, candidate.user.password)) {
           matchingCandidates.push(candidate);
         }
@@ -2115,5 +2118,395 @@ exports.switchToBuyer = async (req, res) => {
     return res
       .status(500)
       .json({ success: false, message: 'Failed to switch to buyer profile' });
+  }
+};
+
+exports.convertProviderToBusiness = async (req, res) => {
+  let business = null;
+  let provider = null;
+  let walletMoved = false;
+  const { id, role } = req.user || {};
+  const { BusinessName, BusinessAddress, cacFile } = req.body || {};
+
+  if (role !== 'provider') {
+    return res.status(403).json({
+      success: false,
+      message: 'Only provider accounts can be converted to business accounts',
+    });
+  }
+
+  const businessName = String(BusinessName || '').trim();
+  const businessAddress = String(BusinessAddress || '').trim();
+  const cacFileUrl = String(cacFile || '').trim();
+  if (!businessName || !businessAddress || !cacFileUrl) {
+    return res.status(400).json({
+      success: false,
+      message: 'BusinessName, BusinessAddress, and cacFile are required',
+    });
+  }
+
+  try {
+    provider = await Provider.findById(id).select('+password +nin');
+    if (!provider || provider.isDeleted || provider.isActive === false) {
+      return res.status(404).json({ success: false, message: 'Provider account not found or inactive' });
+    }
+    if (!provider.email || !provider.emailVerified) {
+      return res.status(403).json({
+        success: false,
+        message: 'Verify your email before converting this account',
+      });
+    }
+
+    const existingBusiness = await BusinessOwner.findOne({
+      $or: [
+        ...(provider.email ? [{ email: normalizeEmail(provider.email) }] : []),
+        ...(provider.phoneNumber ? [{ phoneNumber: provider.phoneNumber }] : []),
+      ],
+    });
+    if (existingBusiness) {
+      return res.status(409).json({
+        success: false,
+        message: 'A business account already exists for this email or phone number',
+      });
+    }
+
+    const existingWallet = await Wallet.findOne({
+      ownerId: id,
+      ownerModel: 'Provider',
+    });
+    business = await BusinessOwner.create({
+      email: normalizeEmail(provider.email),
+      phoneNumber: provider.phoneNumber,
+      password: provider.password,
+      signupPlatform: provider.signupPlatform,
+      emailVerified: provider.emailVerified,
+      isGoogleUser: provider.isGoogleUser,
+      googleId: provider.googleId,
+      isAppleUser: provider.isAppleUser,
+      appleId: provider.appleId,
+      authMethods: provider.authMethods,
+      fullName: provider.fullName,
+      profilePicture: provider.profilePicture,
+      dateOfBirth: provider.dateOfBirth,
+      accountType: 'business',
+      BusinessName: businessName,
+      BusinessAddress: businessAddress,
+      cacFile: cacFileUrl,
+      cityOfOperation: provider.city,
+      currentLocation: provider.currentLocation,
+      ninSlip: provider.ninSlip,
+      nin: provider.nin,
+      ninImage: provider.ninImage,
+      ninVerified: false,
+      ninVerifiedAt: null,
+      // Business verification starts over after conversion.
+      kycCompleted: false,
+      kycVerified: false,
+      kycVerifiedAt: null,
+      kycVerifiedBy: undefined,
+      kycVerificationNote: undefined,
+      kycRejected: false,
+      kycRejectedAt: null,
+      kycRejectedBy: undefined,
+      kycRejectionReason: undefined,
+      kycRejectionNote: undefined,
+      kycLevel: 0,
+      service: provider.service,
+      availableDays: provider.availableDays,
+      businessHours: provider.businessHours,
+      servicePlace: provider.servicePlace,
+      studioImages: provider.workVisuals,
+      payoutAccount: {
+        bankName: provider.bankName,
+        bankCode: provider.bankCode,
+        accountNumber: provider.accountNumber,
+        accountName: provider.accountName,
+        verified: false,
+        paystackRecipientCode: null,
+      },
+    });
+
+    if (existingWallet) {
+      const moved = await Wallet.updateOne(
+        { _id: existingWallet._id, ownerId: provider._id, ownerModel: 'Provider' },
+        { $set: { ownerId: business._id, ownerModel: 'Business' } },
+      );
+      if (moved.modifiedCount !== 1) {
+        throw new Error('Provider wallet changed during account conversion');
+      }
+      walletMoved = true;
+    }
+
+    const refreshToken = generateRefreshToken(business);
+    business.refreshToken = refreshToken;
+    business.refreshTokenExpiresAt = getRefreshTokenExpiryDate(refreshToken);
+    await business.save();
+
+    provider.isActive = false;
+    provider.deactivatedAt = new Date();
+    provider.isDeleted = true;
+    provider.deletedAt = new Date();
+    provider.refreshToken = undefined;
+    provider.refreshTokenExpiresAt = undefined;
+    await provider.save();
+
+    try {
+      const providerLinks = await AccountLink.find({
+        profiles: { $elemMatch: { role: 'provider', profileId: provider._id } },
+      }).select('_id').lean();
+      await AccountLink.updateMany(
+        { _id: { $in: providerLinks.map((link) => link._id) } },
+        { $pull: { profiles: { role: 'provider', profileId: provider._id } } },
+      );
+      await AccountLink.deleteMany({
+        _id: { $in: providerLinks.map((link) => link._id) },
+        profiles: { $size: 0 },
+      });
+    } catch (linkError) {
+      console.error('Failed to clean up converted provider profile links:', linkError);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Provider account converted to business account. Business verification is required before use.',
+      token: generateAccessToken(business),
+      refreshToken,
+      user: buildAuthUserPayload(business),
+      business: {
+        profileId: business._id,
+        role: 'businessOwner',
+        BusinessName: business.BusinessName,
+        BusinessAddress: business.BusinessAddress,
+        cacFile: business.cacFile,
+        kycVerified: false,
+      },
+    });
+  } catch (error) {
+    if (provider && provider.isDeleted) {
+      provider.isActive = true;
+      provider.deactivatedAt = null;
+      provider.isDeleted = false;
+      provider.deletedAt = null;
+      await provider.save().catch(() => {});
+    }
+    if (business) {
+      if (walletMoved) {
+        await Wallet.updateOne(
+          { ownerId: business._id, ownerModel: 'Business' },
+          { $set: { ownerId: id, ownerModel: 'Provider' } },
+        ).catch(() => {});
+      }
+      await BusinessOwner.deleteOne({ _id: business._id }).catch(() => {});
+    }
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A business account already exists for this email or phone number',
+      });
+    }
+    console.error('Provider to business conversion failed:', error);
+    return res.status(500).json({ success: false, message: 'Failed to convert provider account' });
+  }
+};
+
+exports.convertBusinessToProvider = async (req, res) => {
+  let provider = null;
+  let business = null;
+  let walletMoved = false;
+  const { id, role } = req.user || {};
+
+  if (role !== 'businessOwner') {
+    return res.status(403).json({
+      success: false,
+      message: 'Only business accounts can be converted to provider accounts',
+    });
+  }
+
+  try {
+    business = await BusinessOwner.findById(id).select('+password +nin +fcmToken');
+    if (!business || business.isDeleted || business.isActive === false) {
+      return res.status(404).json({ success: false, message: 'Business account not found or inactive' });
+    }
+    if (!business.email || !business.emailVerified) {
+      return res.status(403).json({
+        success: false,
+        message: 'Verify your email before converting this account',
+      });
+    }
+
+    const activeStaff = await Staff.exists({
+      business: business._id,
+      status: { $in: ['ACTIVE', 'INVITED'] },
+    });
+    if (activeStaff) {
+      return res.status(409).json({
+        success: false,
+        message: 'Remove or resolve active staff invitations and memberships before converting this business account',
+      });
+    }
+
+    const activeBooking = await Booking.exists({
+      businessId: business._id,
+      businessStatus: { $in: ['booking_created', 'assigned', 'staff_assigned', 'in_progress'] },
+    });
+    if (activeBooking) {
+      return res.status(409).json({
+        success: false,
+        message: 'Complete or cancel active business bookings before converting this account',
+      });
+    }
+
+    const existingProvider = await Provider.findOne({
+      $or: [
+        ...(business.email ? [{ email: normalizeEmail(business.email) }] : []),
+        ...(business.phoneNumber ? [{ phoneNumber: business.phoneNumber }] : []),
+      ],
+    });
+    if (existingProvider) {
+      return res.status(409).json({
+        success: false,
+        message: 'A provider account already exists for this email or phone number',
+      });
+    }
+
+    const existingWallet = await Wallet.findOne({
+      ownerId: business._id,
+      ownerModel: 'Business',
+    });
+    const payoutAccount = business.payoutAccount || {};
+    const jobs = (business.service || []).map((service) => ({
+      service: service.serviceName,
+      title: service.serviceName,
+      startingPrice: service.fixedPrice == null ? undefined : String(service.fixedPrice),
+    }));
+
+    provider = await Provider.create({
+      email: normalizeEmail(business.email),
+      phoneNumber: business.phoneNumber,
+      password: business.password,
+      signupPlatform: business.signupPlatform,
+      emailVerified: business.emailVerified,
+      isGoogleUser: business.isGoogleUser,
+      googleId: business.googleId,
+      isAppleUser: business.isAppleUser,
+      appleId: business.appleId,
+      authMethods: business.authMethods,
+      fullName: business.fullName,
+      profilePicture: business.profilePicture,
+      dateOfBirth: business.dateOfBirth,
+      city: business.cityOfOperation,
+      address: business.currentLocation?.address,
+      accountType: 'individual',
+      BusinessName: business.BusinessName,
+      BusinessAddress: business.BusinessAddress,
+      cacFile: business.cacFile,
+      ninSlip: business.ninSlip,
+      nin: business.nin,
+      ninImage: business.ninImage,
+      ninVerified: false,
+      ninVerifiedAt: null,
+      job: jobs,
+      service: business.service,
+      availableDays: business.availableDays,
+      businessHours: business.businessHours,
+      servicePlace: business.servicePlace,
+      workVisuals: business.studioImages,
+      currentLocation: business.currentLocation,
+      availability: {
+        isAvailable: false,
+        lastUpdated: new Date(),
+      },
+      isOnline: false,
+      fcmToken: business.fcmToken,
+      notificationPreferences: business.notificationPreferences,
+      bankName: payoutAccount.bankName,
+      bankCode: payoutAccount.bankCode,
+      accountNumber: payoutAccount.accountNumber,
+      accountName: payoutAccount.accountName,
+      paystackRecipientCode: undefined,
+      kycCompleted: false,
+      kycVerified: false,
+      kycVerifiedAt: null,
+      kycVerifiedBy: undefined,
+      kycVerificationNote: undefined,
+      kycRejected: false,
+      kycRejectedAt: null,
+      kycRejectedBy: undefined,
+      kycRejectionReason: undefined,
+      kycRejectionNote: undefined,
+      kycLevel: 0,
+    });
+
+    if (existingWallet) {
+      const moved = await Wallet.updateOne(
+        { _id: existingWallet._id, ownerId: business._id, ownerModel: 'Business' },
+        { $set: { ownerId: provider._id, ownerModel: 'Provider' } },
+      );
+      if (moved.modifiedCount !== 1) {
+        throw new Error('Business wallet changed during account conversion');
+      }
+      walletMoved = true;
+    }
+
+    const refreshToken = generateRefreshToken(provider);
+    provider.refreshToken = refreshToken;
+    provider.refreshTokenExpiresAt = getRefreshTokenExpiryDate(refreshToken);
+    await provider.save();
+
+    business.isActive = false;
+    business.deactivatedAt = new Date();
+    business.isDeleted = true;
+    business.deletedAt = new Date();
+    business.refreshToken = undefined;
+    business.refreshTokenExpiresAt = undefined;
+    await business.save();
+
+    try {
+      const businessLinks = await AccountLink.find({
+        profiles: { $elemMatch: { role: 'businessOwner', profileId: business._id } },
+      }).select('_id').lean();
+      await AccountLink.updateMany(
+        { _id: { $in: businessLinks.map((link) => link._id) } },
+        { $pull: { profiles: { role: 'businessOwner', profileId: business._id } } },
+      );
+      await AccountLink.deleteMany({
+        _id: { $in: businessLinks.map((link) => link._id) },
+        profiles: { $size: 0 },
+      });
+    } catch (linkError) {
+      console.error('Failed to clean up converted business profile links:', linkError);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Business account converted to provider account. Provider verification is required before use.',
+      token: generateAccessToken(provider),
+      refreshToken,
+      user: buildAuthUserPayload(provider),
+      provider: {
+        profileId: provider._id,
+        role: 'provider',
+        fullName: provider.fullName,
+        kycVerified: false,
+      },
+    });
+  } catch (error) {
+    if (provider) {
+      if (walletMoved) {
+        await Wallet.updateOne(
+          { ownerId: provider._id, ownerModel: 'Provider' },
+          { $set: { ownerId: id, ownerModel: 'Business' } },
+        ).catch(() => {});
+      }
+      await Provider.deleteOne({ _id: provider._id }).catch(() => {});
+    }
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A provider account already exists for this email or phone number',
+      });
+    }
+    console.error('Business to provider conversion failed:', error);
+    return res.status(500).json({ success: false, message: 'Failed to convert business account' });
   }
 };
