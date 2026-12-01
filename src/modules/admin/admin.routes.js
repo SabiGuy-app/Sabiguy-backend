@@ -1339,6 +1339,38 @@ router.post(
  *           type: string
  *           enum: [pending_payment, paid, processing, shipped, ready_for_pickup, delivered, disputed, completed]
  *       - in: query
+ *         name: fulfillmentType
+ *         description: Optional fulfillment method filter
+ *         schema: { type: string, enum: [delivery, pickup] }
+ *       - in: query
+ *         name: sellerType
+ *         description: Optional seller account type filter
+ *         schema: { type: string, enum: [provider, business] }
+ *       - in: query
+ *         name: paymentMethod
+ *         description: Optional payment method filter
+ *         schema: { type: string, enum: [paystack, wallet] }
+ *       - in: query
+ *         name: buyerId
+ *         description: Filter by buyer account ID
+ *         schema: { type: string }
+ *       - in: query
+ *         name: sellerId
+ *         description: Filter by seller account ID
+ *         schema: { type: string }
+ *       - in: query
+ *         name: search
+ *         description: Case-insensitive search by order number
+ *         schema: { type: string }
+ *       - in: query
+ *         name: fromDate
+ *         description: Include orders created at or after this ISO 8601 date/time
+ *         schema: { type: string, format: date-time }
+ *       - in: query
+ *         name: toDate
+ *         description: Include orders created at or before this ISO 8601 date/time
+ *         schema: { type: string, format: date-time }
+ *       - in: query
  *         name: page
  *         schema: { type: integer, minimum: 1, default: 1 }
  *       - in: query
@@ -1348,7 +1380,7 @@ router.post(
  *       200:
  *         description: Paginated product orders across all buyers and sellers
  *       400:
- *         description: Invalid status filter
+ *         description: Invalid filter value or date range
  *       401:
  *         description: Authentication required
  *       403:
