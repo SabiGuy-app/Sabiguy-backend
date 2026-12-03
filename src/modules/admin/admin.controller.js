@@ -22,6 +22,8 @@ const {
   sendBusinessKycVerificationEmail,
   sendBusinessKycDisputeEmail,
   sendAdminInvitationEmail,
+  sendAdminCampaignEmail,
+  ADMIN_CAMPAIGN_EMAILS,
 } = require("../../config/emailVerification");
 
 const ACCESS_TOKEN_EXPIRES_IN = process.env.ACCESS_TOKEN_EXPIRES_IN || "20h";
@@ -134,6 +136,53 @@ class AdminController {
     } catch (error) {
       console.error("Approve booking cancellation error:", error);
       return res.status(500).json({ success: false, message: "Failed to approve cancellation", error: error.message });
+    }
+  }
+
+  async sendCampaignEmail(req, res) {
+    try {
+      const { emails, template: requestedTemplate, firstName } = req.body || {};
+      const template = typeof requestedTemplate === "string"
+        ? Object.keys(ADMIN_CAMPAIGN_EMAILS).find(
+            (name) => name.toLowerCase() === requestedTemplate.trim().toLowerCase()
+          )
+        : undefined;
+      const recipients = Array.isArray(emails) ? emails : [emails];
+      if (!ADMIN_CAMPAIGN_EMAILS[template]) {
+        return res.status(400).json({
+          success: false,
+          message: "Unsupported email template",
+          allowedTemplates: Object.keys(ADMIN_CAMPAIGN_EMAILS),
+        });
+      }
+      if (!recipients.length || recipients.length > 100 || recipients.some((email) =>
+        typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+      )) {
+        return res.status(400).json({
+          success: false,
+          message: "Provide between 1 and 100 valid email addresses",
+        });
+      }
+
+      const uniqueRecipients = [...new Set(recipients.map((email) => email.trim().toLowerCase()))];
+      const results = await Promise.allSettled(
+        uniqueRecipients.map((email) =>
+          sendAdminCampaignEmail(email, template, { firstName: typeof firstName === "string" ? firstName.trim() : "there" })
+        )
+      );
+      const sent = results.filter((result) => result.status === "fulfilled").length;
+      return res.status(200).json({
+        success: sent === results.length,
+        message: `Email sent to ${sent} of ${results.length} recipients`,
+        data: results.map((result, index) => ({
+          email: uniqueRecipients[index],
+          success: result.status === "fulfilled",
+          ...(result.status === "fulfilled" ? { messageId: result.value.messageId } : { error: result.reason?.message || "Email delivery failed" }),
+        })),
+      });
+    } catch (error) {
+      console.error("Send admin campaign email error:", error);
+      return res.status(500).json({ success: false, message: "Unable to send email" });
     }
   }
 
