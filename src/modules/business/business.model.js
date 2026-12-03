@@ -1,5 +1,16 @@
 const mongoose = require('mongoose');
 
+const ninDetailSchema = new mongoose.Schema({
+  first_name: String,
+  last_name: String,
+  middle_name: String,
+  phone_number: String,
+  date_of_birth: String,
+  gender: String,
+  photo: String,
+  nin: String,
+}, { _id: false });
+
 const businessSchema = new mongoose.Schema(
   {
     email: {
@@ -21,6 +32,7 @@ const businessSchema = new mongoose.Schema(
     deactivatedAt: { type: Date, default: null },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date, default: null },
+    convertedToIndividual: { type: Boolean, default: false },
     emailVerified: { type: Boolean, default: false },
     otp: { type: String },
     otpExpiresAt: { type: Date },
@@ -82,6 +94,10 @@ const businessSchema = new mongoose.Schema(
     ninSlip: { type: String },
     nin: { type: String, select: false },
     ninImage: { type: String, default: null },
+    ninDetails: { type: [ninDetailSchema], default: [], select: false },
+    ninVerificationAttempted: { type: Boolean, default: false, select: false },
+    ninReverificationAttempts: { type: Number, default: 0, select: false },
+    ninReverificationLocked: { type: Boolean, default: false, select: false },
     ninVerified: { type: Boolean, default: false },
     ninVerifiedAt: { type: Date, default: null },
     cityOfOperation: { type: String },

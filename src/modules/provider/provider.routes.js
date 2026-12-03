@@ -101,6 +101,85 @@ router.post("/", authMiddleware, ProviderController.ProfileInfo);
 
 /**
  * @swagger
+ * /api/v1/provider/profile-details:
+ *   patch:
+ *     summary: Update provider personal profile details
+ *     description: Partially updates provider profile details. KYC verification state is managed by the server; changing identity verification details invalidates existing verification.
+ *     tags: [Provider]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               fullName:
+ *                 type: string
+ *                 example: "Ada Okafor"
+ *               phoneNumber:
+ *                 type: string
+ *                 example: "+2348012345678"
+ *               profilePicture:
+ *                 type: string
+ *                 example: "https://cdn.com/profile/ada.jpg"
+ *               dateOfBirth:
+ *                 type: string
+ *                 format: date
+ *                 example: "1995-06-15"
+ *               gender:
+ *                 type: string
+ *                 example: "female"
+ *               city:
+ *                 type: string
+ *                 example: "Lagos"
+ *               address:
+ *                 type: string
+ *                 example: "12 Opebi Street, Ikeja"
+ *               jobTitle:
+ *                 type: string
+ *                 example: "Hair stylist"
+ *               nin:
+ *                 type: string
+ *                 example: "12345678901"
+ *               ninImage:
+ *                 type: string
+ *                 example: "https://cdn.com/identity/nin.jpg"
+ *               facialCapture:
+ *                 type: string
+ *                 example: "https://cdn.com/identity/face.jpg"
+ *               ninVerified:
+ *                 type: boolean
+ *                 readOnly: true
+ *               ninVerifiedAt:
+ *                 type: string
+ *                 format: date-time
+ *                 readOnly: true
+ *     responses:
+ *       200:
+ *         description: Provider profile updated successfully
+ *       400:
+ *         description: Empty or invalid profile details
+ *       403:
+ *         description: Provider access only, or account must be verified before updating the profile picture
+ *       409:
+ *         description: Phone number is already in use
+ *       404:
+ *         description: Provider not found
+ *       500:
+ *         description: Server error
+ */
+router.patch(
+  "/profile-details",
+  providerUpdateLimiter,
+  authMiddleware,
+  onlyRole("provider"),
+  ProviderController.updateProfileDetails,
+);
+
+/**
+ * @swagger
  * /api/v1/provider/business:
  *   post:
  *     summary: Update provider business information
