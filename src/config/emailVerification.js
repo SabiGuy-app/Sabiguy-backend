@@ -17,6 +17,7 @@ apiInstance.setApiKey(
 );
 
 const senderEmail = (process.env.BREVO_SENDER_EMAIL || '').trim();
+const campaignSenderEmail = (process.env.ADMIN_CAMPAIGN_SENDER_EMAIL || '').trim();
 const sender = {
   name: 'SabiGuy',
   email: senderEmail,
@@ -484,6 +485,36 @@ const sendBusinessWelcomeMail = async (email, data = {}) => {
   }
 };
 
+const ADMIN_CAMPAIGN_EMAILS = Object.freeze({
+  NinVerificationMail: {
+    subject: 'A reminder to complete your NIN verification',
+    template: 'nin-verification-reminder.njk',
+  },
+  CompleteKycMail: {
+    subject: 'Complete your SabiGuy onboarding',
+    template: 'complete-kyc-reminder.njk',
+  },
+});
+
+const sendAdminCampaignEmail = async (email, templateName, data = {}) => {
+  const template = ADMIN_CAMPAIGN_EMAILS[templateName];
+  if (!template) throw new Error('Unsupported admin email template');
+  if (!campaignSenderEmail) {
+    throw new Error('ADMIN_CAMPAIGN_SENDER_EMAIL is not configured');
+  }
+
+  const message = new brevo.SendSmtpEmail();
+  message.subject = template.subject;
+  message.to = [{ email }];
+  message.htmlContent = renderEmailTemplate(template.template, {
+    year: new Date().getFullYear(),
+    ...data,
+  });
+  message.sender = { name: 'Queen', email: campaignSenderEmail };
+  const result = await apiInstance.sendTransacEmail(message);
+  return { success: true, messageId: result.body.messageId };
+};
+
 module.exports = {
   sendEmailOtp,
   sendCancellationRequestAdminEmail,
@@ -505,4 +536,6 @@ module.exports = {
   sendProductDeliveryDisputeEmail,
   sendStaffInvitationEmail,
   sendBusinessWelcomeMail,
+  sendAdminCampaignEmail,
+  ADMIN_CAMPAIGN_EMAILS,
 };
