@@ -80,11 +80,16 @@ class ProviderController {
   async updateProfileDetails(req, res) {
     const editableFields = [
       "fullName",
+      "phoneNumber",
+      "profilePicture",
       "dateOfBirth",
       "gender",
       "city",
       "address",
       "jobTitle",
+      "nin",
+      "ninImage",
+      "facialCapture",
     ];
     const body = req.body || {};
     const fields = Object.keys(body);
@@ -121,6 +126,20 @@ class ProviderController {
         });
       }
 
+      if (field === "phoneNumber" && value.trim().length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: "phoneNumber must be a non-empty string",
+        });
+      }
+
+      if (field === "nin" && value !== "" && !/^\d{11}$/.test(value.trim())) {
+        return res.status(400).json({
+          success: false,
+          message: "nin must be exactly 11 digits",
+        });
+      }
+
       if (
         field === "dateOfBirth" &&
         value !== "" &&
@@ -137,20 +156,42 @@ class ProviderController {
     }
 
     try {
-      const provider = await Provider.findById(req.user.id);
+      const provider = await Provider.findById(req.user.id).select("+nin");
       if (!provider) {
         return res
           .status(404)
           .json({ success: false, message: "Provider not found" });
       }
 
+      if (fields.includes("profilePicture") && !provider.kycVerified) {
+        return res.status(403).json({
+          success: false,
+          message:
+            "You will only be able to update your profile picture once your account is verified",
+        });
+      }
+
       for (const field of fields) {
         provider[field] = body[field].trim();
       }
+
+      if (
+        fields.some((field) =>
+          ["nin", "ninImage", "facialCapture"].includes(field),
+        )
+      ) {
+        provider.kycVerified = false;
+        provider.kycVerifiedAt = null;
+      }
+      if (fields.some((field) => ["nin", "ninImage"].includes(field))) {
+        provider.ninVerified = false;
+        provider.ninVerifiedAt = null;
+      }
+
       await provider.save();
 
       const data = {};
-      for (const field of editableFields) {
+      for (const field of [...editableFields, "ninVerified", "ninVerifiedAt"]) {
         data[field] = provider[field] ?? null;
       }
 
@@ -160,6 +201,12 @@ class ProviderController {
         data,
       });
     } catch (err) {
+      if (err.code === 11000 && err.keyPattern?.phoneNumber) {
+        return res.status(409).json({
+          success: false,
+          message: "phoneNumber is already in use",
+        });
+      }
       console.error("Provider profile details update error:", err);
       return res.status(500).json({ success: false, message: err.message });
     }

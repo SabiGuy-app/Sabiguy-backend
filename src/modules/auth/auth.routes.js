@@ -30,11 +30,20 @@ const {
   convertBusinessToProvider,
 } = require("./auth.controller.js");
 const authMiddleware = require("../../../middleware/authMiddleware.js");
+const onlyRole = require("../../../middleware/roleMiddleware.js");
 const {
   changePasswordLimiter,
   authMeLimiter,
 } = require("../../../middleware/rateLimiter.js");
 const router = express.Router();
+
+const authorizeBusinessOwnerOrAdmin = (req, res, next) => {
+  if (req.user?.role === 'admin') {
+    return onlyRole('admin')(req, res, next);
+  }
+  if (req.user?.role === 'businessOwner') return next();
+  return res.status(403).json({ message: 'Business owner or admin access only' });
+};
 
 /**
  * @swagger
@@ -823,10 +832,20 @@ router.post('/convert-provider-to-business', authMiddleware, convertProviderToBu
  * /api/v1/auth/convert-business-to-provider:
  *   post:
  *     summary: Convert the authenticated business account to a provider account
- *     description: Creates a provider profile, retires the business profile, moves its wallet, and restarts provider KYC. Conversion is blocked while the business has active bookings or staff.
+ *     description: Business owners can convert their own account. Admins can convert a specified businessId. Conversion retires the business profile, moves its wallet, and restarts provider KYC. It is blocked while the business has active bookings or staff.
  *     tags: [Auth]
  *     security:
  *       - bearerAuth: []
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               businessId:
+ *                 type: string
+ *                 description: Required when called by an admin; omitted when a business owner converts their own account.
  *     responses:
  *       200:
  *         description: Account converted; response contains provider-scoped access and refresh tokens
@@ -835,6 +854,6 @@ router.post('/convert-provider-to-business', authMiddleware, convertProviderToBu
  *       409:
  *         description: The business has active bookings, staff, or a conflicting provider account
  */
-router.post('/convert-business-to-provider', authMiddleware, convertBusinessToProvider);
+router.post('/convert-business-to-provider', authMiddleware, authorizeBusinessOwnerOrAdmin, convertBusinessToProvider);
 
 module.exports = router;

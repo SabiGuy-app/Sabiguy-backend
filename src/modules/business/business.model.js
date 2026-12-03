@@ -32,6 +32,7 @@ const businessSchema = new mongoose.Schema(
     deactivatedAt: { type: Date, default: null },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date, default: null },
+    convertedToIndividual: { type: Boolean, default: false },
     emailVerified: { type: Boolean, default: false },
     otp: { type: String },
     otpExpiresAt: { type: Date },

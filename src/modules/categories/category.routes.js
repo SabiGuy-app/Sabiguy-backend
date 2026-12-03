@@ -21,7 +21,7 @@ const router = express.Router();
  * /api/v1/categories:
  *   post:
  *     summary: Create or seed service categories
- *     description: Admin only. Send no body to seed all categories from the shared constants, or send a category object/array to create or update categories.
+ *     description: Admin only. Send no body to seed all categories from the shared constants, or send a categories array to create or update categories.
  *     tags: [Categories]
  *     security:
  *       - bearerAuth: []
@@ -30,21 +30,28 @@ const router = express.Router();
  *       content:
  *         application/json:
  *           schema:
- *             oneOf:
- *               - type: object
- *                 properties:
- *                   name: { type: string, example: Automotive }
- *                   slug: { type: string, example: automotive }
+ *             type: object
+ *             required: [categories]
+ *             properties:
+ *               categories:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required: [name, slug, services]
+ *                   properties:
+ *                     name: { type: string, example: Transport & Logistics }
+ *                     slug: { type: string, example: transport-logistics }
+ *                     services:
+ *                       type: array
+ *                       items: { type: string }
+ *                       example: [Motorbike Rider, Car Driver]
+ *             example:
+ *               categories:
+ *                 - name: Transport & Logistics
+ *                   slug: transport-logistics
  *                   services:
- *                     type: array
- *                     items:
- *                       type: object
- *                       properties:
- *                         id: { type: string }
- *                         name: { type: string }
- *               - type: object
- *                 properties:
- *                   categories: { type: array }
+ *                     - Motorbike Rider
+ *                     - Car Driver
  *     responses:
  *       200: { description: Shared constants seeded }
  *       201: { description: Category created or updated }
