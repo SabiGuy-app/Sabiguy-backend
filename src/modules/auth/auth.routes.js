@@ -25,6 +25,7 @@ const {
   getProfiles,
   switchProfile,
   switchToBuyer,
+  switchToProvider,
   convertProviderToBusiness,
   convertBusinessToProvider,
 } = require("./auth.controller.js");
@@ -761,6 +762,25 @@ router.post("/switch-profile", authMiddleware, switchProfile);
  *         description: An unlinked buyer profile or conflicting phone number already exists
  */
 router.post("/switch-to-buyer", authMiddleware, switchToBuyer);
+
+/**
+ * @swagger
+ * /api/v1/auth/switch-to-provider:
+ *   post:
+ *     summary: Create or reuse a linked provider profile and switch to it
+ *     description: Requires an authenticated buyer with a verified email. A new provider profile copies the buyer's shared identity and sign-in details, starts at KYC level 1, and is ready for the provider ProfileInfo step to advance it to level 2.
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Provider profile returned with provider-scoped tokens
+ *       403:
+ *         description: Current account is not a buyer or its email is unverified
+ *       409:
+ *         description: Provider email or phone conflicts with an existing profile
+ */
+router.post("/switch-to-provider", authMiddleware, switchToProvider);
 
 /**
  * @swagger

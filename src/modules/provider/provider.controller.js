@@ -77,6 +77,94 @@ class ProviderController {
     }
   }
 
+  async updateProfileDetails(req, res) {
+    const editableFields = [
+      "fullName",
+      "dateOfBirth",
+      "gender",
+      "city",
+      "address",
+      "jobTitle",
+    ];
+    const body = req.body || {};
+    const fields = Object.keys(body);
+
+    if (fields.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "At least one profile field must be provided",
+      });
+    }
+
+    const unsupportedField = fields.find(
+      (field) => !editableFields.includes(field),
+    );
+    if (unsupportedField) {
+      return res.status(400).json({
+        success: false,
+        message: `Field '${unsupportedField}' cannot be updated through this endpoint`,
+      });
+    }
+
+    for (const [field, value] of Object.entries(body)) {
+      if (typeof value !== "string") {
+        return res.status(400).json({
+          success: false,
+          message: `${field} must be a string`,
+        });
+      }
+
+      if (field === "fullName" && value.trim().length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: "fullName must be a non-empty string",
+        });
+      }
+
+      if (
+        field === "dateOfBirth" &&
+        value !== "" &&
+        (!/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+          Number.isNaN(Date.parse(`${value}T00:00:00.000Z`)) ||
+          new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) !==
+            value)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "dateOfBirth must be a valid date in YYYY-MM-DD format",
+        });
+      }
+    }
+
+    try {
+      const provider = await Provider.findById(req.user.id);
+      if (!provider) {
+        return res
+          .status(404)
+          .json({ success: false, message: "Provider not found" });
+      }
+
+      for (const field of fields) {
+        provider[field] = body[field].trim();
+      }
+      await provider.save();
+
+      const data = {};
+      for (const field of editableFields) {
+        data[field] = provider[field] ?? null;
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Provider profile updated successfully",
+        data,
+      });
+    } catch (err) {
+      console.error("Provider profile details update error:", err);
+      return res.status(500).json({ success: false, message: err.message });
+    }
+  }
+
   async BusinessInfo(req, res) {
     try {
       const { BusinessName, regNumber, BusinessAddress, cacFile } = req.body;

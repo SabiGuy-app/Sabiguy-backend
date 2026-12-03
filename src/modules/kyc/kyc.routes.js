@@ -44,4 +44,25 @@ const ninVerificationLimiter = rateLimit({
  */
 router.post("/nin", authMiddleware, ninVerificationLimiter, kycController.verifyNin);
 
+/**
+ * @swagger
+ * /api/v1/kyc/nin/reverify:
+ *   post:
+ *     summary: Recheck saved NIN names against the authenticated account profile
+ *     description: Uses the saved Dojah response and does not call Dojah. Two failed checks are allowed.
+ *     tags: [KYC]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: NIN name matches and the account is verified
+ *       422:
+ *         description: Name does not match; one recheck remains
+ *       423:
+ *         description: Recheck limit reached; contact customer support
+ *       409:
+ *         description: NIN has not been submitted yet
+ */
+router.post("/nin/reverify", authMiddleware, ninVerificationLimiter, kycController.reverifyNin);
+
 module.exports = router;

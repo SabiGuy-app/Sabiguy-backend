@@ -101,6 +101,61 @@ router.post("/", authMiddleware, ProviderController.ProfileInfo);
 
 /**
  * @swagger
+ * /api/v1/provider/profile-details:
+ *   patch:
+ *     summary: Update provider personal profile details
+ *     description: Partially updates editable personal details. KYC, contact, and account fields are not editable here.
+ *     tags: [Provider]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               fullName:
+ *                 type: string
+ *                 example: "Ada Okafor"
+ *               dateOfBirth:
+ *                 type: string
+ *                 format: date
+ *                 example: "1995-06-15"
+ *               gender:
+ *                 type: string
+ *                 example: "female"
+ *               city:
+ *                 type: string
+ *                 example: "Lagos"
+ *               address:
+ *                 type: string
+ *                 example: "12 Opebi Street, Ikeja"
+ *               jobTitle:
+ *                 type: string
+ *                 example: "Hair stylist"
+ *     responses:
+ *       200:
+ *         description: Provider profile updated successfully
+ *       400:
+ *         description: Empty or invalid profile details
+ *       403:
+ *         description: Provider access only
+ *       404:
+ *         description: Provider not found
+ *       500:
+ *         description: Server error
+ */
+router.patch(
+  "/profile-details",
+  providerUpdateLimiter,
+  authMiddleware,
+  onlyRole("provider"),
+  ProviderController.updateProfileDetails,
+);
+
+/**
+ * @swagger
  * /api/v1/provider/business:
  *   post:
  *     summary: Update provider business information

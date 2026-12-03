@@ -2121,6 +2121,204 @@ exports.switchToBuyer = async (req, res) => {
   }
 };
 
+exports.switchToProvider = async (req, res) => {
+  let providerCreated = false;
+  let provider = null;
+
+  try {
+    const { id: buyerId, role } = req.user || {};
+    if (role !== 'buyer') {
+      return res.status(403).json({
+        success: false,
+        message: 'Only buyer accounts can switch to a provider profile',
+      });
+    }
+
+    const buyer = await Buyer.findById(buyerId).select('+password +nin');
+    if (!buyer || buyer.isDeleted || buyer.isActive === false) {
+      return res.status(404).json({
+        success: false,
+        message: 'Buyer profile not found or inactive',
+      });
+    }
+    if (!buyer.email || !buyer.emailVerified) {
+      return res.status(403).json({
+        success: false,
+        message: 'Verify your email before creating a provider profile',
+      });
+    }
+
+    let accountLink = await AccountLink.findOne({
+      profiles: { $elemMatch: { role: 'buyer', profileId: buyer._id } },
+    });
+    const linkedProvider = accountLink?.profiles?.find(
+      (profile) => profile.role === 'provider',
+    );
+
+    provider = linkedProvider
+      ? await Provider.findById(linkedProvider.profileId).select('+password +nin')
+      : null;
+
+    if (linkedProvider && !provider && accountLink) {
+      accountLink.profiles = accountLink.profiles.filter(
+        (profile) =>
+          !(profile.role === 'provider' && String(profile.profileId) === String(linkedProvider.profileId)),
+      );
+    }
+
+    if (!provider) {
+      const normalizedEmail = normalizeEmail(buyer.email);
+      provider = await Provider.findOne({ email: normalizedEmail }).select('+password +nin');
+
+      if (provider && !provider.emailVerified) {
+        return res.status(409).json({
+          success: false,
+          code: 'PROVIDER_EMAIL_UNVERIFIED',
+          message: 'A provider profile exists for this email but its email has not been verified',
+        });
+      }
+
+      const existingProviderLink = provider
+        ? await AccountLink.findOne({
+            profiles: { $elemMatch: { role: 'provider', profileId: provider._id } },
+          })
+        : null;
+      if (existingProviderLink && String(existingProviderLink._id) !== String(accountLink?._id)) {
+        return res.status(409).json({
+          success: false,
+          code: 'PROVIDER_ALREADY_LINKED',
+          message: 'This provider profile is already linked to another account group',
+        });
+      }
+
+      if (!provider) {
+        if (buyer.phoneNumber) {
+          const phoneMatches = await findPhoneProfiles(buyer.phoneNumber, ['provider']);
+          if (phoneMatches.length) {
+            return res.status(409).json({
+              success: false,
+              code: 'PROVIDER_PHONE_IN_USE',
+              message: 'This phone number is already used by another provider profile',
+            });
+          }
+        }
+
+        provider = new Provider({
+          email: normalizedEmail,
+          phoneNumber: buyer.phoneNumber || undefined,
+          password: buyer.password || null,
+          emailVerified: true,
+          isGoogleUser: Boolean(buyer.isGoogleUser),
+          googleId: buyer.googleId || undefined,
+          isAppleUser: Boolean(buyer.isAppleUser),
+          appleId: buyer.appleId || undefined,
+          authMethods: Array.isArray(buyer.authMethods) ? [...buyer.authMethods] : [],
+          fullName: buyer.fullName || '',
+          profilePicture: buyer.profilePicture || null,
+          dateOfBirth: buyer.dateOfBirth || undefined,
+          gender: buyer.gender || undefined,
+          city: buyer.city || undefined,
+          address: buyer.address || buyer.currentLocation?.address || undefined,
+          currentLocation: buyer.currentLocation || undefined,
+          nin: buyer.nin || undefined,
+          ninImage: buyer.ninImage || undefined,
+          ninSlip: buyer.ninSlip || undefined,
+          // Provider KYC starts at the verified identity stage. ProfileInfo
+          // advances it to level 2 after the user submits provider details.
+          kycLevel: 1,
+          kycCompleted: false,
+          kycVerified: false,
+          ninVerified: false,
+          ninVerifiedAt: null,
+          role: 'provider',
+          accountType: 'individual',
+          isOnline: false,
+          availability: { isAvailable: false, lastUpdated: new Date() },
+        });
+        await provider.save();
+        providerCreated = true;
+      }
+
+      const providerEntry = { role: 'provider', profileId: provider._id };
+      try {
+        if (accountLink) {
+          accountLink.profiles.push(providerEntry);
+          accountLink.lastActiveRole = 'provider';
+          accountLink.lastActiveProfileId = provider._id;
+          await accountLink.save();
+        } else {
+          accountLink = await AccountLink.create({
+            profiles: [
+              { role: 'buyer', profileId: buyer._id },
+              providerEntry,
+            ],
+            lastActiveRole: 'provider',
+            lastActiveProfileId: provider._id,
+          });
+        }
+      } catch (linkError) {
+        if (providerCreated) await Provider.deleteOne({ _id: provider._id });
+        throw linkError;
+      }
+    }
+
+    if (!provider || provider.isDeleted || provider.isActive === false) {
+      return res.status(404).json({
+        success: false,
+        message: 'Provider profile not found or inactive',
+      });
+    }
+
+    if (accountLink) {
+      accountLink.lastActiveRole = 'provider';
+      accountLink.lastActiveProfileId = provider._id;
+      await accountLink.save();
+    }
+
+    const refreshToken = generateRefreshToken(provider);
+    provider.refreshToken = refreshToken;
+    provider.refreshTokenExpiresAt = getRefreshTokenExpiryDate(refreshToken);
+    await provider.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Switched to provider profile',
+      token: generateAccessToken(provider),
+      refreshToken,
+      user: buildAuthUserPayload(provider),
+      activeProfile: profileSummary(provider, 'provider'),
+      providerProfileCreated: providerCreated,
+      nextKycLevel: 2,
+    });
+  } catch (error) {
+    if (providerCreated && provider?._id) {
+      const providerLinks = await AccountLink.find({
+        profiles: { $elemMatch: { role: 'provider', profileId: provider._id } },
+      }).select('_id').lean().catch(() => []);
+      await AccountLink.updateMany(
+        { _id: { $in: providerLinks.map((link) => link._id) } },
+        { $pull: { profiles: { role: 'provider', profileId: provider._id } } },
+      ).catch(() => {});
+      await AccountLink.deleteMany({
+        _id: { $in: providerLinks.map((link) => link._id) },
+        profiles: { $size: 0 },
+      }).catch(() => {});
+      await Provider.deleteOne({ _id: provider._id }).catch(() => {});
+    }
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A provider profile already exists for this email or phone number',
+      });
+    }
+    console.error('Switch to provider error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to switch to provider profile',
+    });
+  }
+};
+
 exports.convertProviderToBusiness = async (req, res) => {
   let business = null;
   let provider = null;
