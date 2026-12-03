@@ -104,7 +104,7 @@ router.post("/", authMiddleware, ProviderController.ProfileInfo);
  * /api/v1/provider/profile-details:
  *   patch:
  *     summary: Update provider personal profile details
- *     description: Partially updates editable personal details. KYC, contact, and account fields are not editable here.
+ *     description: Partially updates provider profile details. KYC verification state is managed by the server; changing identity verification details invalidates existing verification.
  *     tags: [Provider]
  *     security:
  *       - bearerAuth: []
@@ -118,6 +118,12 @@ router.post("/", authMiddleware, ProviderController.ProfileInfo);
  *               fullName:
  *                 type: string
  *                 example: "Ada Okafor"
+ *               phoneNumber:
+ *                 type: string
+ *                 example: "+2348012345678"
+ *               profilePicture:
+ *                 type: string
+ *                 example: "https://cdn.com/profile/ada.jpg"
  *               dateOfBirth:
  *                 type: string
  *                 format: date
@@ -134,13 +140,31 @@ router.post("/", authMiddleware, ProviderController.ProfileInfo);
  *               jobTitle:
  *                 type: string
  *                 example: "Hair stylist"
+ *               nin:
+ *                 type: string
+ *                 example: "12345678901"
+ *               ninImage:
+ *                 type: string
+ *                 example: "https://cdn.com/identity/nin.jpg"
+ *               facialCapture:
+ *                 type: string
+ *                 example: "https://cdn.com/identity/face.jpg"
+ *               ninVerified:
+ *                 type: boolean
+ *                 readOnly: true
+ *               ninVerifiedAt:
+ *                 type: string
+ *                 format: date-time
+ *                 readOnly: true
  *     responses:
  *       200:
  *         description: Provider profile updated successfully
  *       400:
  *         description: Empty or invalid profile details
  *       403:
- *         description: Provider access only
+ *         description: Provider access only, or account must be verified before updating the profile picture
+ *       409:
+ *         description: Phone number is already in use
  *       404:
  *         description: Provider not found
  *       500:

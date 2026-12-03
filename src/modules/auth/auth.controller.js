@@ -3,6 +3,7 @@ const dotenv = require('dotenv');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const axios = require('axios');
+const mongoose = require('mongoose');
 const Provider = require('../../../models/ServiceProvider');
 const BusinessOwner = require('../business/business.model');
 const Wallet = require('../wallet/Wallet.model');
@@ -2512,16 +2513,26 @@ exports.convertBusinessToProvider = async (req, res) => {
   let business = null;
   let walletMoved = false;
   const { id, role } = req.user || {};
+  const targetBusinessId = role === 'admin' ? req.body?.businessId : id;
 
-  if (role !== 'businessOwner') {
+  if (!['businessOwner', 'admin'].includes(role)) {
     return res.status(403).json({
       success: false,
-      message: 'Only business accounts can be converted to provider accounts',
+      message: 'Only business owners or admins can convert a business account to a provider account',
     });
+  }
+  if (role === 'admin' && !targetBusinessId) {
+    return res.status(400).json({
+      success: false,
+      message: 'businessId is required for admin conversions',
+    });
+  }
+  if (!mongoose.isValidObjectId(targetBusinessId)) {
+    return res.status(400).json({ success: false, message: 'A valid businessId is required' });
   }
 
   try {
-    business = await BusinessOwner.findById(id).select('+password +nin +fcmToken');
+    business = await BusinessOwner.findById(targetBusinessId).select('+password +nin +fcmToken');
     if (!business || business.isDeleted || business.isActive === false) {
       return res.status(404).json({ success: false, message: 'Business account not found or inactive' });
     }
@@ -2573,10 +2584,13 @@ exports.convertBusinessToProvider = async (req, res) => {
     });
     const payoutAccount = business.payoutAccount || {};
     const jobs = (business.service || []).map((service) => ({
-      service: service.serviceName,
+      service: business.businessCategory || service.serviceName,
       title: service.serviceName,
       startingPrice: service.fixedPrice == null ? undefined : String(service.fixedPrice),
     }));
+    if (jobs.length === 0 && business.businessCategory) {
+      jobs.push({ service: business.businessCategory });
+    }
 
     provider = await Provider.create({
       email: normalizeEmail(business.email),
@@ -2622,7 +2636,7 @@ exports.convertBusinessToProvider = async (req, res) => {
       accountNumber: payoutAccount.accountNumber,
       accountName: payoutAccount.accountName,
       paystackRecipientCode: undefined,
-      kycCompleted: false,
+      kycCompleted: Boolean(business.kycCompleted),
       kycVerified: false,
       kycVerifiedAt: null,
       kycVerifiedBy: undefined,
@@ -2632,7 +2646,7 @@ exports.convertBusinessToProvider = async (req, res) => {
       kycRejectedBy: undefined,
       kycRejectionReason: undefined,
       kycRejectionNote: undefined,
-      kycLevel: 0,
+      kycLevel: business.kycLevel ?? 0,
     });
 
     if (existingWallet) {
@@ -2655,6 +2669,7 @@ exports.convertBusinessToProvider = async (req, res) => {
     business.deactivatedAt = new Date();
     business.isDeleted = true;
     business.deletedAt = new Date();
+    business.convertedToIndividual = true;
     business.refreshToken = undefined;
     business.refreshTokenExpiresAt = undefined;
     await business.save();
@@ -2687,13 +2702,17 @@ exports.convertBusinessToProvider = async (req, res) => {
         fullName: provider.fullName,
         kycVerified: false,
       },
+      business: {
+        profileId: business._id,
+        convertedToIndividual: business.convertedToIndividual,
+      },
     });
   } catch (error) {
     if (provider) {
       if (walletMoved) {
         await Wallet.updateOne(
           { ownerId: provider._id, ownerModel: 'Provider' },
-          { $set: { ownerId: id, ownerModel: 'Business' } },
+          { $set: { ownerId: business?._id || targetBusinessId, ownerModel: 'Business' } },
         ).catch(() => {});
       }
       await Provider.deleteOne({ _id: provider._id }).catch(() => {});
