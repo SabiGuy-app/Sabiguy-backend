@@ -139,6 +139,49 @@ router.post("/invitations", adminAuthLimiter, authMiddleware, onlyRole("admin"),
 
 /**
  * @swagger
+ * /api/v1/admin/emails/send:
+ *   post:
+ *     summary: Send a supported email template to one or more recipients
+ *     tags: [Admins]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [emails, template]
+ *             properties:
+ *               emails:
+ *                 oneOf:
+ *                   - type: string
+ *                     format: email
+ *                   - type: array
+ *                     maxItems: 100
+ *                     items:
+ *                       type: string
+ *                       format: email
+ *               template:
+ *                 type: string
+ *                 enum: [NinVerificationMail, CompleteKycMail]
+ *               firstName:
+ *                 type: string
+ *                 example: Ada
+ *     responses:
+ *       200:
+ *         description: Delivery result for each recipient
+ *       400:
+ *         description: Invalid recipients or unsupported template
+ *       401:
+ *         description: Authentication required
+ *       403:
+ *         description: Admin access required
+ */
+router.post("/emails/send", adminAuthLimiter, authMiddleware, onlyRole("admin"), AdminController.sendCampaignEmail);
+
+/**
+ * @swagger
  * /api/v1/admin/invitations/accept:
  *   post:
  *     summary: Accept an admin invitation
