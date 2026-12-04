@@ -9,7 +9,7 @@ const deletedAccountSchema = new mongoose.Schema(
     },
     userType: {
       type: String,
-      enum: ['buyer', 'provider', 'businessOwner'],
+      enum: ['buyer', 'provider', 'businessOwner', 'admin'],
       required: true,
       index: true,
     },
