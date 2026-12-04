@@ -3,6 +3,7 @@ const Provider = require("../../../models/ServiceProvider");
 const Business = require("../business/business.model");
 const dojahService = require("../../services/dojah.service");
 const cloudinary = require("../../cloudinary");
+const NIN_VERIFICATION_LOCK_TIMEOUT_MS = 2 * 60 * 1000;
 
 const accountModelByRole = {
   buyer: Buyer,
@@ -29,6 +30,25 @@ function ninNameMatches(fullName, ninDetails) {
   }
   const accountNameSet = new Set(accountNameParts);
   return [...dojahFirstNameParts, ...dojahLastNameParts].every((part) => accountNameSet.has(part));
+}
+
+function hasUsableNinDetails(details) {
+  return (
+    /^\d{11}$/.test(String(details?.nin || "").trim()) &&
+    Boolean(normalizeName(details?.first_name)) &&
+    Boolean(normalizeName(details?.last_name))
+  );
+}
+
+function getDojahErrorMessage(data) {
+  if (!data || typeof data !== "object") return undefined;
+  const candidate = data.message || data.error_description || data.error;
+  if (typeof candidate === "string") return candidate.slice(0, 500);
+  if (candidate && typeof candidate === "object") {
+    const message = candidate.message || candidate.description || candidate.code;
+    if (typeof message === "string") return message.slice(0, 500);
+  }
+  return undefined;
 }
 
 function getImageDataUri(photo) {
@@ -85,31 +105,51 @@ async function verifyNin(req, res) {
     return res.status(400).json({ success: false, message: "NIN must be exactly 11 digits" });
   }
 
+  let AccountForCleanup;
+  let claimedAccountId;
   try {
     const Account = accountModelByRole[req.user.role];
     if (!Account) {
       return res.status(403).json({ success: false, message: "This account type cannot verify a NIN" });
     }
+    AccountForCleanup = Account;
 
     // Claim the one allowed Dojah request atomically so duplicate requests cannot
     // trigger multiple paid verification calls.
-    const account = await Account.findOneAndUpdate(
-      {
-        _id: req.user.id,
-        ninVerified: { $ne: true },
-        ninVerificationAttempted: { $ne: true },
-        $or: [
-          { ninDetails: { $exists: false } },
-          { ninDetails: { $size: 0 } },
-        ],
-      },
-      { $set: { ninVerificationAttempted: true } },
+    const now = new Date();
+    const staleLockBefore = new Date(now.getTime() - NIN_VERIFICATION_LOCK_TIMEOUT_MS);
+    const claimFilter = {
+      _id: req.user.id,
+      ninVerified: { $ne: true },
+      $and: [
+        {
+          $or: [
+            { ninVerificationInProgress: { $ne: true } },
+            { ninVerificationStartedAt: { $exists: false } },
+            { ninVerificationStartedAt: null },
+            { ninVerificationStartedAt: { $lt: staleLockBefore } },
+          ],
+        },
+        {
+          $or: [
+            { ninDetails: { $exists: false } },
+            { ninDetails: { $size: 0 } },
+            { "ninDetails.0.first_name": { $in: [null, ""] } },
+            { "ninDetails.0.last_name": { $in: [null, ""] } },
+          ],
+        },
+      ],
+    };
+    const claimVerification = () => Account.findOneAndUpdate(
+      claimFilter,
+      { $set: { ninVerificationInProgress: true, ninVerificationStartedAt: now } },
       { new: true },
-    ).select("+ninDetails +ninVerificationAttempted +ninReverificationAttempts +ninReverificationLocked");
+    ).select("+ninDetails +ninVerificationAttempted +ninVerificationInProgress +ninVerificationStartedAt +ninReverificationAttempts +ninReverificationLocked");
+    let account = await claimVerification();
 
     if (!account) {
       const existing = await Account.findById(req.user.id).select(
-        "+ninDetails +ninVerificationAttempted +ninReverificationAttempts +ninReverificationLocked",
+        "+ninDetails +ninVerificationAttempted +ninVerificationInProgress +ninVerificationStartedAt +ninReverificationAttempts +ninReverificationLocked",
       );
       if (!existing) {
         return res.status(404).json({ success: false, message: "Account not found" });
@@ -121,22 +161,80 @@ async function verifyNin(req, res) {
           data: { ninVerified: true, ninVerifiedAt: existing.ninVerifiedAt },
         });
       }
-      if (existing.ninDetails?.length) {
+      const existingDetails = existing.ninDetails?.[existing.ninDetails.length - 1];
+      if (existing.ninDetails?.length && hasUsableNinDetails(existingDetails)) {
         return res.status(409).json({
           success: false,
           message: "NIN details are already saved. Use the reverify NIN endpoint.",
         });
       }
-      return res.status(409).json({
-        success: false,
-        message: "A NIN verification request has already been attempted. Contact customer support.",
-      });
+      if (existing.ninVerificationInProgress) {
+        return res.status(409).json({
+          success: false,
+          message: "NIN verification is already in progress. Please try again shortly.",
+        });
+      }
+      // Clear incomplete records created by older versions that accepted an
+      // empty or malformed Dojah entity, then claim the lookup again.
+      if (existing.ninDetails?.length) {
+        await Account.updateOne(
+          { _id: existing._id, ninVerified: { $ne: true }, ninVerificationInProgress: { $ne: true } },
+          {
+            $set: {
+              ninDetails: [],
+              nin: null,
+              ninImage: null,
+              ninVerificationAttempted: false,
+              ninVerificationStartedAt: null,
+              ninReverificationAttempts: 0,
+              ninReverificationLocked: false,
+            },
+          },
+        );
+        account = await claimVerification();
+      }
+      if (!account) {
+        return res.status(409).json({
+          success: false,
+          message: "NIN verification could not be started. Please try again.",
+        });
+      }
     }
+    claimedAccountId = account._id;
 
     const result = await dojahService.verifyNin(nin);
     const entity = result?.entity || result?.data?.entity;
-    if (!entity || typeof entity !== "object") {
-      return res.status(422).json({ success: false, message: "NIN could not be verified" });
+    const returnedNin = String(entity?.nin || "").trim();
+    if (
+      !entity ||
+      typeof entity !== "object" ||
+      (returnedNin &&
+        (!/^\d{11}$/.test(returnedNin) || returnedNin !== nin)) ||
+      !String(entity.first_name || "").trim() ||
+      !String(entity.last_name || "").trim()
+    ) {
+      const invalidReason = !entity
+        ? "missing_entity"
+        : returnedNin && !/^\d{11}$/.test(returnedNin)
+          ? "missing_or_invalid_returned_nin"
+          : returnedNin && returnedNin !== nin
+            ? "returned_nin_did_not_match_request"
+            : !String(entity.first_name || "").trim()
+              ? "missing_first_name"
+              : "missing_last_name";
+      console.warn("Dojah NIN response rejected", {
+        reason: invalidReason,
+        responseKeys: result && typeof result === "object" ? Object.keys(result) : [],
+        entityKeys: entity && typeof entity === "object" ? Object.keys(entity) : [],
+      });
+      await Account.updateOne(
+        { _id: account._id, ninVerificationInProgress: true },
+        { $set: { ninVerificationInProgress: false, ninVerificationStartedAt: null } },
+      );
+      return res.status(422).json({
+        success: false,
+        message: "We could not verify the supplied NIN. Check the number and try again.",
+      });
     }
 
     let ninImage = null;
@@ -160,20 +258,32 @@ async function verifyNin(req, res) {
       photo: ninImage || entity.photo || "",
       nin: entity.nin || nin,
     };
-    account.ninDetails = [details];
-    account.nin = details.nin;
-    if (ninImage) account.ninImage = ninImage;
     const namesMatch = ninNameMatches(account.fullName, details);
-    if (namesMatch) {
-      account.ninVerified = true;
-      account.ninVerifiedAt = new Date();
-    } else {
-      account.ninVerified = false;
-      account.ninVerifiedAt = null;
-      account.ninReverificationAttempts = 0;
-      account.ninReverificationLocked = false;
+    const verificationTime = namesMatch ? new Date() : null;
+    const savedFields = {
+      ninDetails: [details],
+      nin: details.nin,
+      ninVerified: namesMatch,
+      ninVerifiedAt: verificationTime,
+      ninVerificationAttempted: true,
+      ninVerificationInProgress: false,
+      ninVerificationStartedAt: null,
+      ninReverificationAttempts: 0,
+      ninReverificationLocked: false,
+    };
+    if (ninImage) savedFields.ninImage = ninImage;
+    const saveResult = await Account.updateOne(
+      { _id: account._id, ninVerificationInProgress: true },
+      { $set: savedFields },
+      { runValidators: true },
+    );
+    if (saveResult.matchedCount !== 1) {
+      throw new Error("Could not persist Dojah NIN details");
     }
-    await account.save();
+    const persistedAccount = await Account.findById(account._id).select("+ninDetails");
+    if (!persistedAccount?.ninDetails?.length) {
+      throw new Error("Dojah NIN details were not persisted");
+    }
 
     if (!namesMatch) {
       return res.status(422).json({
@@ -188,14 +298,37 @@ async function verifyNin(req, res) {
     return res.status(200).json({
       success: true,
       message: "NIN verified successfully",
-      data: { ninVerified: true, ninVerifiedAt: account.ninVerifiedAt },
+      data: { ninVerified: true, ninVerifiedAt: verificationTime },
     });
   } catch (error) {
-    const status = error.statusCode || (error.response ? 502 : 500);
-    console.error("Dojah NIN verification failed:", error.message);
+    const upstreamStatus = error.response?.status;
+    const invalidNin = [400, 404, 422].includes(upstreamStatus);
+    const status = error.statusCode || (invalidNin ? 422 : error.response ? 502 : 500);
+    if (AccountForCleanup && claimedAccountId) {
+      await AccountForCleanup.updateOne(
+        { _id: claimedAccountId, ninVerificationInProgress: true },
+        { $set: { ninVerificationInProgress: false, ninVerificationStartedAt: null } },
+      ).catch((cleanupError) => {
+        console.error("Failed to clear NIN verification lock:", cleanupError.message);
+      });
+    }
+    console.error("Dojah NIN verification failed", {
+      message: error.message,
+      status: upstreamStatus || error.statusCode || null,
+      dojahMessage: getDojahErrorMessage(error.response?.data),
+      dojahCode: error.response?.data?.code || error.code || null,
+      requestId:
+        error.response?.headers?.["x-request-id"] ||
+        error.response?.headers?.["x-correlation-id"] ||
+        null,
+    });
     return res.status(status).json({
       success: false,
-      message: status === 503 ? error.message : "NIN verification is temporarily unavailable",
+      message: status === 503
+        ? error.message
+        : invalidNin
+          ? "We could not verify the supplied NIN. Check the number and try again."
+          : "NIN verification is temporarily unavailable",
     });
   }
 }
@@ -246,7 +379,7 @@ async function reverifyNin(req, res) {
       return res.status(200).json({
         success: true,
         message: "NIN is already verified",
-        data: { ninVerified: true, ninVerifiedAt: account.ninVerifiedAt },
+        data: { ninVerified: true, ninVerifiedAt: verificationTime },
       });
     }
     if (account.ninReverificationLocked || account.ninReverificationAttempts >= 2) {

@@ -77,6 +77,8 @@ const serviceProviderSchema = new mongoose.Schema(
     ninImage: { type: String, default: null },
     ninDetails: { type: [ninDetailSchema], default: [], select: false },
     ninVerificationAttempted: { type: Boolean, default: false, select: false },
+    ninVerificationInProgress: { type: Boolean, default: false, select: false },
+    ninVerificationStartedAt: { type: Date, default: null, select: false },
     ninReverificationAttempts: { type: Number, default: 0, select: false },
     ninReverificationLocked: { type: Boolean, default: false, select: false },
     ninVerified: { type: Boolean, default: false },

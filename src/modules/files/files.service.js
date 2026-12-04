@@ -16,8 +16,16 @@ class ValidationError extends Error {
   }
 }
 
+class ForbiddenError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ForbiddenError";
+  }
+}
+
 exports.NotFoundError = NotFoundError;
 exports.ValidationError = ValidationError;
+exports.ForbiddenError = ForbiddenError;
 
 const allowedCategories = [
   "profile_pictures",
@@ -29,7 +37,7 @@ const allowedCategories = [
   "productImages",
 ];
 
-exports.uploadFile = async ({ email, rawCategory, file }) => {
+exports.uploadFile = async ({ email, rawCategory, file, userId, userRole }) => {
   const category = allowedCategories.includes(rawCategory)
     ? rawCategory
     : "other_files";
@@ -38,21 +46,26 @@ exports.uploadFile = async ({ email, rawCategory, file }) => {
     throw new ValidationError("Email is compulsory");
   }
 
-  let user = await filesRepository.findBusinessByEmail(email);
-  let role = "businessOwner";
-
-  if (!user) {
+  let user;
+  let role;
+  if (userRole === "provider") {
     user = await filesRepository.findProviderByEmail(email);
     role = "provider";
-  }
-
-  if (!user) {
+  } else if (userRole === "buyer") {
     user = await filesRepository.findBuyerByEmail(email);
     role = "buyer";
+  } else if (userRole === "businessOwner" || userRole === "business") {
+    user = await filesRepository.findBusinessByEmail(email);
+    role = "businessOwner";
+  } else {
+    throw new ForbiddenError("This account type cannot upload files");
   }
 
   if (!user) {
     throw new NotFoundError("User not found");
+  }
+  if (String(user._id) !== String(userId)) {
+    throw new ForbiddenError("Email does not match the authenticated account");
   }
 
   if (!file) {

@@ -15,6 +15,9 @@ const { getPublicStaffStatus } = require('../business/staff-presence');
 const authService = require('./auth.service');
 const AccountLink = require('./accountLink.model');
 const { archiveDeletedAccount } = require('../admin/deletedAccount.service');
+const {
+  createProviderOnboardingToken,
+} = require('../../../middleware/providerOnboardingAuth');
 const { notifyAdminTeam } = require('../../services/adminNotification.service');
 const { getClientPlatform } = require('../../services/clientPlatform.service');
 
@@ -941,11 +944,6 @@ exports.registerProvider = async (req, res) => {
       accountType: 'provider',
       account: newProvider,
     });
-    const token = jwt.sign(
-      { id: newProvider._id, role: newProvider.role, email: newProvider.email },
-      process.env.JWT_SECRET,
-      { expiresIn: '20h' },
-    );
 
     return res.status(201).json({
       message: 'OTP sent to email. Please verify to complete registration.',
@@ -953,7 +951,6 @@ exports.registerProvider = async (req, res) => {
         id: newProvider._id,
         email: newProvider.email,
       },
-      token,
     });
   } catch (err) {
     console.error('Registration error:', err);
@@ -983,37 +980,61 @@ exports.verifyEmail = async (req, res) => {
     if (Date.now() > user.otpExpiresAt) {
       return res.status(400).json({ message: 'OTP has expired.' });
     }
+    if (user.isDeleted) {
+      return res.status(403).json({ message: 'Account deleted' });
+    }
+    if (user.isActive === false) {
+      return res.status(403).json({ message: 'Account deactivated' });
+    }
+
+    const wasEmailVerified = Boolean(user.emailVerified);
     user.emailVerified = true;
     user.otp = null;
     user.otpExpiresAt = null;
-    user.kycLevel = 1;
+    user.kycLevel = Math.max(user.kycLevel || 0, 1);
     accountHelper.addAuthMethod(user, 'email');
 
     await user.save();
     let welcomeEmailSent = true;
-    try {
-      const firstName = user.fullName
-        ? user.fullName.trim().split(/\s+/)[0]
-        : 'there';
-      const baseUrl = process.env.FRONTEND_URL || '';
-      await sendWelcomeEmail(user.email, {
-        firstName,
-        year: new Date().getFullYear(),
-        appUrl: baseUrl,
-        ctaText: 'Open SabiGuy',
-        role: userType,
-        // unsubscribeUrl: baseUrl ? `${baseUrl.replace(/\\/$/, "")}/unsubscribe` : "",
-      });
-    } catch (welcomeError) {
-      console.error('Welcome email error:', welcomeError);
-      welcomeEmailSent = false;
+    if (!wasEmailVerified) {
+      try {
+        const firstName = user.fullName
+          ? user.fullName.trim().split(/\s+/)[0]
+          : 'there';
+        const baseUrl = process.env.FRONTEND_URL || '';
+        await sendWelcomeEmail(user.email, {
+          firstName,
+          year: new Date().getFullYear(),
+          appUrl: baseUrl,
+          ctaText: 'Open SabiGuy',
+          role: userType,
+          // unsubscribeUrl: baseUrl ? `${baseUrl.replace(/\\/$/, "")}/unsubscribe` : "",
+        });
+      } catch (welcomeError) {
+        console.error('Welcome email error:', welcomeError);
+        welcomeEmailSent = false;
+      }
     }
 
-    res.status(200).json({
-      message: welcomeEmailSent
-        ? `Email verified successfully as ${userType}.`
-        : `Email verified successfully as ${userType}. Welcome email will be sent shortly.`,
-    });
+    let verificationMessage;
+    if (wasEmailVerified) {
+      verificationMessage = `OTP verified successfully as ${userType}.`;
+    } else if (welcomeEmailSent) {
+      verificationMessage = `Email verified successfully as ${userType}.`;
+    } else {
+      verificationMessage = `Email verified successfully as ${userType}. Welcome email will be sent shortly.`;
+    }
+
+    const response = { message: verificationMessage };
+    if (userType === 'provider') {
+      const onboardingToken = createProviderOnboardingToken(user);
+      response.onboardingToken = onboardingToken;
+      response.token = onboardingToken;
+      response.tokenType = 'Bearer';
+      response.expiresIn = '30m';
+    }
+
+    res.status(200).json(response);
   } catch (error) {
     console.error(error);
     res.status(500).json({ message: 'Something went wrong.' });
