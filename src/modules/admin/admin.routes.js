@@ -816,7 +816,7 @@ router.get(
  *         required: true
  *         schema:
  *           type: string
- *           enum: [buyer, provider, admin]
+ *           enum: [buyer, provider, businessOwner, admin]
  *       - in: path
  *         name: userId
  *         required: true
@@ -895,7 +895,7 @@ router.delete(
  * @swagger
  * /api/v1/admin/deleted-accounts:
  *   get:
- *     summary: List deleted accounts (users/providers/businesses)
+ *     summary: List deleted accounts (buyers/providers/businesses/admins)
  *     tags: [Admins]
  *     security:
  *       - bearerAuth: []
@@ -905,7 +905,7 @@ router.delete(
  *         required: false
  *         schema:
  *           type: string
- *           enum: [buyer, provider, businessOwner]
+ *           enum: [buyer, provider, businessOwner, admin]
  *       - in: query
  *         name: email
  *         required: false

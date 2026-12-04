@@ -14,6 +14,7 @@ const Booking = require('../bookings/Bookings.model');
 const { getPublicStaffStatus } = require('../business/staff-presence');
 const authService = require('./auth.service');
 const AccountLink = require('./accountLink.model');
+const { archiveDeletedAccount } = require('../admin/deletedAccount.service');
 const { notifyAdminTeam } = require('../../services/adminNotification.service');
 const { getClientPlatform } = require('../../services/clientPlatform.service');
 
@@ -1689,6 +1690,12 @@ exports.confirmAccountDeletion = async (req, res) => {
     ) {
       return res.status(400).json({ message: 'Invalid or expired OTP' });
     }
+
+    await archiveDeletedAccount({
+      user,
+      userType: req.user.role,
+      mode: 'soft',
+    });
 
     const deletionUpdate = {
       $set: {
