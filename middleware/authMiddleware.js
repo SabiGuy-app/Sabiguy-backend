@@ -23,6 +23,13 @@ const authMiddleware = async (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (decoded.tokenUse) {
+      return res.status(403).json({
+        success: false,
+        message: "This token cannot be used for general API access",
+      });
+    }
+
     const { id, role, email } = decoded;
 
     const Model = roleModelMap[role];

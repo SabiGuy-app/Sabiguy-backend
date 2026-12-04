@@ -1,6 +1,8 @@
 const express = require("express");
 const rateLimit = require("express-rate-limit");
-const authMiddleware = require("../../../middleware/authMiddleware");
+const {
+  providerOnboardingAuth,
+} = require("../../../middleware/providerOnboardingAuth");
 const kycController = require("./kyc.controller");
 
 const router = express.Router();
@@ -38,11 +40,18 @@ const ninVerificationLimiter = rateLimit({
  *       400:
  *         description: Invalid NIN format
  *       422:
- *         description: NIN could not be verified
+ *         description: Dojah details were saved, but the name does not match; use the reverify endpoint
+ *       409:
+ *         description: NIN details already exist or verification is in progress
  *       503:
  *         description: Dojah credentials are not configured
  */
-router.post("/nin", authMiddleware, ninVerificationLimiter, kycController.verifyNin);
+router.post(
+  "/nin",
+  providerOnboardingAuth,
+  ninVerificationLimiter,
+  kycController.verifyNin,
+);
 
 /**
  * @swagger
@@ -63,6 +72,11 @@ router.post("/nin", authMiddleware, ninVerificationLimiter, kycController.verify
  *       409:
  *         description: NIN has not been submitted yet
  */
-router.post("/nin/reverify", authMiddleware, ninVerificationLimiter, kycController.reverifyNin);
+router.post(
+  "/nin/reverify",
+  providerOnboardingAuth,
+  ninVerificationLimiter,
+  kycController.reverifyNin,
+);
 
 module.exports = router;

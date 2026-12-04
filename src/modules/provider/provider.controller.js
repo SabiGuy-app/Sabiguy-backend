@@ -1,4 +1,4 @@
-const jwt = require("jsonwebtoken");
+const { randomInt } = require("crypto");
 const mongoose = require("mongoose");
 const Provider = require("../../../models/ServiceProvider");
 const Product = require("../products/product.model");
@@ -17,8 +17,8 @@ const {
 const {
   findProviderScheduleConflict,
 } = require("../bookings/booking-scheduling.service");
+const { sendEmailOtp } = require("../../config/emailVerification");
 
-const ACCESS_TOKEN_EXPIRES_IN = process.env.ACCESS_TOKEN_EXPIRES_IN || "20h";
 const STALE_LOCATION_MINUTES = Number(process.env.STALE_LOCATION_MINUTES || 10);
 const PROVIDER_DIRECTORY_FIELDS =
   "fullName email profilePicture job service servicePlace availableDays businessHours currentLocation rating reviews completedJobs city BusinessName yearsOfExperience workVisuals availability kycVerified";
@@ -946,24 +946,70 @@ class ProviderController {
 
       const provider = await Provider.findOne({
         email: normalizedEmail,
-      }).select("kycLevel kycCompleted kycVerified");
+      }).select(
+        "kycLevel kycCompleted kycVerified email lastVerificationOtpSentAt isActive isDeleted",
+      );
       if (!provider) {
         return res.status(200).json({ message: "This is a new customer" });
       }
+      if (provider.isDeleted) {
+        return res.status(403).json({ success: false, message: "Account deleted" });
+      }
+      if (provider.isActive === false) {
+        return res
+          .status(403)
+          .json({ success: false, message: "Account deactivated" });
+      }
 
-      const token = jwt.sign(
-        { id: provider._id, role: "provider", email: normalizedEmail },
-        process.env.JWT_SECRET,
-        { expiresIn: ACCESS_TOKEN_EXPIRES_IN },
-      );
+      const kycLevel = provider.kycLevel || 0;
+      let otpSent = false;
+      if (kycLevel === 1 || kycLevel === 2) {
+        const now = new Date();
+        const lastOtpSentAt = provider.lastVerificationOtpSentAt
+          ? new Date(provider.lastVerificationOtpSentAt).getTime()
+          : 0;
+        if (lastOtpSentAt && now.getTime() - lastOtpSentAt < 60_000) {
+          return res.status(429).json({
+            success: false,
+            message: "Please wait before requesting another OTP",
+          });
+        }
+
+        const otp = String(randomInt(100000, 1000000));
+        provider.otp = otp;
+        provider.otpExpiresAt = new Date(now.getTime() + 10 * 60 * 1000);
+        provider.lastVerificationOtpSentAt = now;
+        await provider.save();
+
+        try {
+          await sendEmailOtp(provider.email, otp);
+          otpSent = true;
+        } catch (deliveryError) {
+          provider.otp = null;
+          provider.otpExpiresAt = null;
+          provider.lastVerificationOtpSentAt = null;
+          try {
+            await provider.save();
+          } catch (cleanupError) {
+            console.error(
+              "Failed to clear provider OTP after email delivery failure:",
+              cleanupError,
+            );
+          }
+          throw deliveryError;
+        }
+      }
 
       return res.status(200).json({
         success: true,
+        message: otpSent
+          ? "OTP sent to provider email"
+          : "KYC level fetched successfully",
         data: {
-          kycLevel: provider.kycLevel || 0,
+          kycLevel,
           kycCompleted: !!provider.kycCompleted,
           kycVerified: !!provider.kycVerified,
-          token,
+          otpSent,
         },
       });
     } catch (error) {

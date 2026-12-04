@@ -2,6 +2,9 @@ const express = require("express");
 const router = express.Router();
 const authMiddleware = require("../../../middleware/authMiddleware");
 const onlyRole = require("../../../middleware/roleMiddleware");
+const {
+  providerOnboardingAuth,
+} = require("../../../middleware/providerOnboardingAuth");
 const ProviderController = require("./provider.controller");
 const rateLimit = require("express-rate-limit");
 
@@ -63,6 +66,7 @@ router.post("/account-type", authMiddleware, ProviderController.AccountType);
  * /api/v1/provider:
  *   post:
  *     summary: Update provider personal profile information
+ *     description: Accepts a normal provider access token or the limited onboarding token.
  *     tags: [Provider]
  *     security:
  *       - bearerAuth: []
@@ -97,7 +101,12 @@ router.post("/account-type", authMiddleware, ProviderController.AccountType);
  *       500:
  *         description: Server error
  */
-router.post("/", authMiddleware, ProviderController.ProfileInfo);
+router.post(
+  "/",
+  providerUpdateLimiter,
+  providerOnboardingAuth,
+  ProviderController.ProfileInfo,
+);
 
 /**
  * @swagger
@@ -290,7 +299,7 @@ router.post("/business", authMiddleware, ProviderController.BusinessInfo);
 router.post(
   "/job-service",
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.JobAndService,
 );
 
@@ -388,7 +397,7 @@ router.post(
 router.post(
   "/service-details",
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.addServiceDetails,
 );
 
@@ -475,7 +484,7 @@ router.post(
 router.patch(
   "/service-details",
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.addServiceDetails,
 );
 
@@ -523,7 +532,7 @@ router.patch(
 router.put(
   "/work-visuals",
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.updateWorkVisuals,
 );
 
@@ -635,7 +644,7 @@ router.put(
 router.post(
   "/facial-capture",
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.addFacialCapture,
 );
 
@@ -644,10 +653,9 @@ router.post(
  * /api/v1/provider/kyc-level:
  *   post:
  *     summary: Get provider KYC level
- *     description: Returns the provider KYC status and a short-lived token when the email matches an existing provider.
+ *     description: Returns the provider KYC status and sends an email OTP when the provider is at KYC level 1 or 2. Verify the OTP through POST /api/v1/auth/email to receive the onboarding token.
  *     tags: [Provider]
- *     security:
- *       - bearerAuth: []
+ *     security: []
  *     requestBody:
  *       required: true
  *       content:
@@ -683,13 +691,15 @@ router.post(
  *                     kycVerified:
  *                       type: boolean
  *                       example: false
- *                     token:
- *                       type: string
- *                       example: "eyJhbGciOi..."
+ *                     otpSent:
+ *                       type: boolean
+ *                       description: True when an OTP was sent because the provider is at KYC level 1 or 2.
  *       404:
  *         description: Provider not found
  *       403:
  *         description: Email does not match authenticated user
+ *       429:
+ *         description: Please wait before requesting another OTP
  *       400:
  *         description: Email is required
  *       500:
