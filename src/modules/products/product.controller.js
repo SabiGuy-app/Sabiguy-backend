@@ -7,12 +7,20 @@ const {
   sendProductSubmittedEmail,
   sendProductReviewEmail,
 } = require('../../config/emailVerification');
+const { getPagination } = require('../../shared/utils/pagination');
+const {
+  parseCoordinates,
+  metersToKilometers,
+  buildGeoNearStage,
+} = require('../../shared/utils/geo');
 
 const ADMIN_ROLES = ['super_admin', 'verification_admin'];
+const NEARBY_RADIUS_METERS = 50 * 1000;
 
 const createProduct = async (req, res) => {
   try {
-    const { name, price, quantity, description, currency, productImage } = req.body || {};
+    const { name, price, quantity, description, currency, productImage } =
+      req.body || {};
     if (typeof name !== 'string' || !name.trim()) {
       return res
         .status(400)
@@ -30,7 +38,11 @@ const createProduct = async (req, res) => {
       });
     }
     const stockQuantity = Number(quantity);
-    if (quantity === undefined || !Number.isInteger(stockQuantity) || stockQuantity < 0) {
+    if (
+      quantity === undefined ||
+      !Number.isInteger(stockQuantity) ||
+      stockQuantity < 0
+    ) {
       return res.status(400).json({
         success: false,
         message: 'Quantity must be a non-negative integer',
@@ -107,9 +119,10 @@ const createProduct = async (req, res) => {
 const getProducts = async (req, res) => {
   try {
     const allowedStatuses = ['pending', 'approved', 'rejected'];
-    const status = typeof req.query.status === 'string' && req.query.status.trim()
-      ? req.query.status.trim()
-      : undefined;
+    const status =
+      typeof req.query.status === 'string' && req.query.status.trim()
+        ? req.query.status.trim()
+        : undefined;
     if (status && !allowedStatuses.includes(status)) {
       return res.status(400).json({
         success: false,
@@ -117,7 +130,10 @@ const getProducts = async (req, res) => {
       });
     }
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+    const limit = Math.min(
+      Math.max(parseInt(req.query.limit, 10) || 20, 1),
+      100,
+    );
     const filter = status ? { status } : {};
 
     if (req.user.role === 'admin') {
@@ -135,7 +151,12 @@ const getProducts = async (req, res) => {
         success: true,
         count: products.length,
         data: products,
-        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit) || 1,
+        },
       });
     }
 
@@ -162,7 +183,12 @@ const getProducts = async (req, res) => {
       success: true,
       count: products.length,
       data: products,
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
     });
   } catch (error) {
     console.error('Get products error:', error);
@@ -176,18 +202,24 @@ const getProductById = async (req, res) => {
   try {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      return res.status(400).json({ success: false, message: 'Invalid product ID' });
+      return res
+        .status(400)
+        .json({ success: false, message: 'Invalid product ID' });
     }
     const product = await Product.findOne({ _id: id, status: 'approved' })
       .populate('owner', 'fullName BusinessName profilePicture')
       .lean();
     if (!product) {
-      return res.status(404).json({ success: false, message: 'Approved product not found' });
+      return res
+        .status(404)
+        .json({ success: false, message: 'Approved product not found' });
     }
     return res.status(200).json({ success: true, data: product });
   } catch (error) {
     console.error('Get product by ID error:', error);
-    return res.status(500).json({ success: false, message: 'Failed to fetch product' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Failed to fetch product' });
   }
 };
 
@@ -195,7 +227,10 @@ const getAllProducts = async (req, res) => {
   try {
     const { status, ownerType } = req.query;
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+    const limit = Math.min(
+      Math.max(parseInt(req.query.limit, 10) || 20, 1),
+      100,
+    );
     const filter = {};
 
     if (status !== undefined) {
@@ -298,9 +333,10 @@ const updateProduct = async (req, res) => {
     }
     if (Object.hasOwn(body, 'currency')) {
       if (typeof body.currency !== 'string' || !body.currency.trim()) {
-        return res
-          .status(400)
-          .json({ success: false, message: 'Currency must be a non-empty string' });
+        return res.status(400).json({
+          success: false,
+          message: 'Currency must be a non-empty string',
+        });
       }
       updates.currency = body.currency.trim();
     }
@@ -409,6 +445,167 @@ const reviewProduct = async (req, res) => {
   }
 };
 
+const buildNearbyProductsPipeline = ({
+  latitude,
+  longitude,
+  ownerType,
+  ownerModel,
+  resultLimit,
+}) => [
+  buildGeoNearStage({
+    latitude,
+    longitude,
+    maxDistanceMeters: NEARBY_RADIUS_METERS,
+    query: {
+      isActive: true,
+      isDeleted: { $ne: true },
+      'currentLocation.coordinates': { $exists: true, $ne: [] },
+    },
+  }),
+  {
+    $lookup: {
+      from: Product.collection.name,
+      let: { sellerId: '$_id' },
+      pipeline: [
+        {
+          $match: {
+            ownerType,
+            ownerModel,
+            status: 'approved',
+            quantity: { $gt: 0 },
+            $expr: { $eq: ['$owner', '$$sellerId'] },
+          },
+        },
+        {
+          $project: {
+            _id: 1,
+            name: 1,
+            description: 1,
+            productImage: 1,
+            price: 1,
+            quantity: 1,
+            currency: 1,
+          },
+        },
+      ],
+      as: 'product',
+    },
+  },
+  { $unwind: '$product' },
+  {
+    $facet: {
+      metadata: [{ $count: 'total' }],
+      results: [
+        // $geoNear yields nearest seller first. Products from the same seller
+        // share the distance, so break those ties deterministically.
+        { $sort: { distanceMeters: 1, _id: 1, 'product._id': 1 } },
+        { $limit: resultLimit },
+        {
+          $project: {
+            _id: 0,
+            id: { $toString: '$product._id' },
+            name: '$product.name',
+            description: '$product.description',
+            productImage: '$product.productImage',
+            price: '$product.price',
+            quantity: '$product.quantity',
+            currency: '$product.currency',
+            distanceMeters: 1,
+            seller: {
+              id: { $toString: '$_id' },
+              accountType: ownerType,
+              fullName: { $ifNull: ['$fullName', '$BusinessName'] },
+              BusinessName: 1,
+              profilePicture: 1,
+            },
+          },
+        },
+      ],
+    },
+  },
+];
+
+/**
+ * Find nearby products
+ * POST /api/v1/products/nearby
+ *
+ * Returns approved, in-stock products from active providers and businesses
+ * with a saved location within 50 km, ordered by seller distance. Sellers do
+ * not need to be available or online.
+ */
+const getNearbyProducts = async (req, res) => {
+  const coordinates = parseCoordinates(req.body);
+  if (!coordinates) {
+    return res.status(400).json({
+      success: false,
+      message: 'Valid numeric latitude and longitude are required',
+    });
+  }
+
+  const { page, limit, skip } = getPagination(req);
+
+  try {
+    const resultLimit = skip + limit;
+    // Products can be owned by either a provider or a business.
+    const [providerResult, businessResult] = await Promise.all([
+      Provider.aggregate(
+        buildNearbyProductsPipeline({
+          ...coordinates,
+          ownerType: 'provider',
+          ownerModel: 'Provider',
+          resultLimit,
+        }),
+      ),
+      Business.aggregate(
+        buildNearbyProductsPipeline({
+          ...coordinates,
+          ownerType: 'business',
+          ownerModel: 'Business',
+          resultLimit,
+        }),
+      ),
+    ]);
+
+    const providerFacet = providerResult?.[0] || { metadata: [], results: [] };
+    const businessFacet = businessResult?.[0] || { metadata: [], results: [] };
+    const total =
+      (providerFacet.metadata?.[0]?.total || 0) +
+      (businessFacet.metadata?.[0]?.total || 0);
+
+    // Each collection is already nearest-first; merge and take the global page.
+    const data = [...providerFacet.results, ...businessFacet.results]
+      .sort(
+        (a, b) =>
+          a.distanceMeters - b.distanceMeters ||
+          a.seller.id.localeCompare(b.seller.id) ||
+          a.id.localeCompare(b.id),
+      )
+      .slice(skip, resultLimit)
+      .map(({ distanceMeters, ...product }) => ({
+        ...product,
+        distanceKm: metersToKilometers(distanceMeters),
+      }));
+
+    return res.status(200).json({
+      success: true,
+      count: data.length,
+      data,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+      radiusKm: NEARBY_RADIUS_METERS / 1000,
+    });
+  } catch (error) {
+    console.error('Nearby products search error:', error);
+    return res
+      .status(500)
+      .json({ success: false, message: 'Failed to find nearby products' });
+  }
+};
+
 module.exports = {
   createProduct,
   getProducts,
@@ -416,4 +613,5 @@ module.exports = {
   getAllProducts,
   updateProduct,
   reviewProduct,
+  getNearbyProducts,
 };
