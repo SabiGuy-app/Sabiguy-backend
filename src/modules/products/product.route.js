@@ -1,5 +1,6 @@
 const express = require('express');
 const authMiddleware = require('../../../middleware/authMiddleware');
+const { readLimiter } = require('../../../middleware/rateLimiter');
 const {
   createProduct,
   reviewProduct,
@@ -7,6 +8,7 @@ const {
   getProductById,
   getAllProducts,
   updateProduct,
+  getNearbyProducts,
 } = require('./product.controller');
 const {
   getCatalog,
@@ -122,10 +124,18 @@ router.get('/catalog', getCatalog);
  *       409:
  *         description: Seller pickup coordinates are not available
  */
-router.post('/delivery/quote', authMiddleware, (req, res, next) => {
-  if (req.user.role !== 'buyer') return res.status(403).json({ success: false, message: 'Buyer access only' });
-  return next();
-}, createDeliveryQuote);
+router.post(
+  '/delivery/quote',
+  authMiddleware,
+  (req, res, next) => {
+    if (req.user.role !== 'buyer')
+      return res
+        .status(403)
+        .json({ success: false, message: 'Buyer access only' });
+    return next();
+  },
+  createDeliveryQuote,
+);
 
 /**
  * @swagger
@@ -186,10 +196,18 @@ router.post('/delivery/quote', authMiddleware, (req, res, next) => {
  *       403:
  *         description: Buyer account required
  */
-router.post('/orders/checkout', authMiddleware, (req, res, next) => {
-  if (req.user.role !== 'buyer') return res.status(403).json({ success: false, message: 'Buyer access only' });
-  return next();
-}, createCheckout);
+router.post(
+  '/orders/checkout',
+  authMiddleware,
+  (req, res, next) => {
+    if (req.user.role !== 'buyer')
+      return res
+        .status(403)
+        .json({ success: false, message: 'Buyer access only' });
+    return next();
+  },
+  createCheckout,
+);
 
 /**
  * @swagger
@@ -236,10 +254,18 @@ router.post('/orders/checkout', authMiddleware, (req, res, next) => {
  *       409:
  *         description: Order is no longer awaiting payment, wallet balance changed, or product stock is unavailable
  */
-router.post('/orders/:id/pay-from-wallet', authMiddleware, (req, res, next) => {
-  if (req.user.role !== 'buyer') return res.status(403).json({ success: false, message: 'Buyer access only' });
-  return next();
-}, payProductOrderFromWallet);
+router.post(
+  '/orders/:id/pay-from-wallet',
+  authMiddleware,
+  (req, res, next) => {
+    if (req.user.role !== 'buyer')
+      return res
+        .status(403)
+        .json({ success: false, message: 'Buyer access only' });
+    return next();
+  },
+  payProductOrderFromWallet,
+);
 
 /**
  * @swagger
@@ -266,10 +292,18 @@ router.post('/orders/:id/pay-from-wallet', authMiddleware, (req, res, next) => {
  *       404:
  *         description: Order not found
  */
-router.post('/orders/:id/verify', authMiddleware, (req, res, next) => {
-  if (req.user.role !== 'buyer') return res.status(403).json({ success: false, message: 'Buyer access only' });
-  return next();
-}, verifyCheckout);
+router.post(
+  '/orders/:id/verify',
+  authMiddleware,
+  (req, res, next) => {
+    if (req.user.role !== 'buyer')
+      return res
+        .status(403)
+        .json({ success: false, message: 'Buyer access only' });
+    return next();
+  },
+  verifyCheckout,
+);
 
 /**
  * @swagger
@@ -298,10 +332,25 @@ router.post('/orders/:id/verify', authMiddleware, (req, res, next) => {
  *       401:
  *         description: Authentication required
  */
-router.get('/orders', authMiddleware, (req, res, next) => {
-  if (!['buyer', 'provider', 'businessOwner', 'business'].includes(req.user.role)) return res.status(403).json({ success: false, message: 'Buyer, provider, or business access only' });
-  return next();
-}, getMyOrders);
+router.get(
+  '/orders',
+  authMiddleware,
+  (req, res, next) => {
+    if (
+      !['buyer', 'provider', 'businessOwner', 'business'].includes(
+        req.user.role,
+      )
+    )
+      return res
+        .status(403)
+        .json({
+          success: false,
+          message: 'Buyer, provider, or business access only',
+        });
+    return next();
+  },
+  getMyOrders,
+);
 
 /**
  * @swagger
@@ -347,10 +396,18 @@ router.get('/orders', authMiddleware, (req, res, next) => {
  *       409:
  *         description: Invalid fulfillment transition
  */
-router.patch('/orders/:id/fulfillment', authMiddleware, (req, res, next) => {
-  if (!['provider', 'businessOwner', 'business'].includes(req.user.role)) return res.status(403).json({ success: false, message: 'Provider or business access only' });
-  return next();
-}, updateFulfillment);
+router.patch(
+  '/orders/:id/fulfillment',
+  authMiddleware,
+  (req, res, next) => {
+    if (!['provider', 'businessOwner', 'business'].includes(req.user.role))
+      return res
+        .status(403)
+        .json({ success: false, message: 'Provider or business access only' });
+    return next();
+  },
+  updateFulfillment,
+);
 
 /**
  * @swagger
@@ -391,10 +448,18 @@ router.patch('/orders/:id/fulfillment', authMiddleware, (req, res, next) => {
  *       409:
  *         description: Order is not eligible for a delivery dispute
  */
-router.post('/orders/:id/dispute-delivery', authMiddleware, (req, res, next) => {
-  if (req.user.role !== 'buyer') return res.status(403).json({ success: false, message: 'Buyer access only' });
-  return next();
-}, disputeDelivery);
+router.post(
+  '/orders/:id/dispute-delivery',
+  authMiddleware,
+  (req, res, next) => {
+    if (req.user.role !== 'buyer')
+      return res
+        .status(403)
+        .json({ success: false, message: 'Buyer access only' });
+    return next();
+  },
+  disputeDelivery,
+);
 
 /**
  * @swagger
@@ -420,10 +485,18 @@ router.post('/orders/:id/dispute-delivery', authMiddleware, (req, res, next) => 
  *       409:
  *         description: Seller has not marked a delivery order delivered, or a pickup order is not ready
  */
-router.post('/orders/:id/confirm-delivery', authMiddleware, (req, res, next) => {
-  if (req.user.role !== 'buyer') return res.status(403).json({ success: false, message: 'Buyer access only' });
-  return next();
-}, confirmDelivery);
+router.post(
+  '/orders/:id/confirm-delivery',
+  authMiddleware,
+  (req, res, next) => {
+    if (req.user.role !== 'buyer')
+      return res
+        .status(403)
+        .json({ success: false, message: 'Buyer access only' });
+    return next();
+  },
+  confirmDelivery,
+);
 
 /**
  * @swagger
@@ -431,6 +504,88 @@ router.post('/orders/:id/confirm-delivery', authMiddleware, (req, res, next) => 
  *   name: Products
  *   description: Product catalog, product orders, seller fulfillment, and admin approval
  */
+
+/**
+ * @swagger
+ * /api/v1/products/nearby:
+ *   post:
+ *     summary: Find approved products near a location
+ *     description: >-
+ *       Public lookup for approved, in-stock products belonging to active,
+ *       non-deleted providers or businesses that have a saved location. Sellers
+ *       do not need to be currently available or online. Products are ordered by
+ *       seller distance and restricted to a 50 km straight-line radius. Exact
+ *       seller coordinates are not returned.
+ *     tags: [Products]
+ *     security: []
+ *     parameters:
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, minimum: 1, default: 1 }
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [latitude, longitude]
+ *             properties:
+ *               latitude: { type: number, minimum: -90, maximum: 90, example: 6.5244 }
+ *               longitude: { type: number, minimum: -180, maximum: 180, example: 3.3792 }
+ *     responses:
+ *       200:
+ *         description: Nearby approved products with seller details, seller distance in kilometers, and pagination metadata
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [success, count, data, pagination, radiusKm]
+ *               properties:
+ *                 success: { type: boolean, example: true }
+ *                 count: { type: integer, example: 2 }
+ *                 radiusKm: { type: number, example: 50 }
+ *                 data:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     required: [id, name, price, quantity, distanceKm, seller]
+ *                     properties:
+ *                       id: { type: string }
+ *                       name: { type: string, example: Handmade leather wallet }
+ *                       description: { type: string }
+ *                       productImage: { type: string, format: uri }
+ *                       price: { type: number, example: 25000 }
+ *                       quantity: { type: integer, example: 4 }
+ *                       currency: { type: string, example: NGN }
+ *                       distanceKm: { type: number, example: 2.45 }
+ *                       seller:
+ *                         type: object
+ *                         required: [id, accountType]
+ *                         properties:
+ *                           id: { type: string }
+ *                           accountType: { type: string, enum: [provider, business] }
+ *                           fullName: { type: string, nullable: true }
+ *                           BusinessName: { type: string, nullable: true }
+ *                           profilePicture: { type: string, nullable: true }
+ *                 pagination:
+ *                   type: object
+ *                   required: [page, limit, total, totalPages]
+ *                   properties:
+ *                     page: { type: integer, example: 1 }
+ *                     limit: { type: integer, example: 20 }
+ *                     total: { type: integer, example: 2 }
+ *                     totalPages: { type: integer, example: 1 }
+ *       400:
+ *         description: Invalid latitude or longitude
+ *       429:
+ *         description: Request rate limit exceeded
+ *       500:
+ *         description: Nearby product lookup failed
+ */
+router.post('/nearby', readLimiter, getNearbyProducts);
 
 /**
  * @swagger
@@ -593,14 +748,19 @@ router.get(
  *       403:
  *         description: Admin access only
  */
-router.get('/all-products', authMiddleware, (req, res, next) => {
-  if (req.user.role !== 'admin') {
-    return res
-      .status(403)
-      .json({ success: false, message: 'Admin access only' });
-  }
-  return next();
-}, getAllProducts);
+router.get(
+  '/all-products',
+  authMiddleware,
+  (req, res, next) => {
+    if (req.user.role !== 'admin') {
+      return res
+        .status(403)
+        .json({ success: false, message: 'Admin access only' });
+    }
+    return next();
+  },
+  getAllProducts,
+);
 
 /**
  * @swagger

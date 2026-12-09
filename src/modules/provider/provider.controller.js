@@ -1,27 +1,36 @@
-const { randomInt } = require("crypto");
-const mongoose = require("mongoose");
-const Provider = require("../../../models/ServiceProvider");
-const Product = require("../products/product.model");
-const Buyer = require("../../../models/ServiceUser");
-const Booking = require("../bookings/Bookings.model.js");
-const Staff = require("../business/staff.model.js");
-const notificationService = require("../../services/notification.service");
-const { notifyKycCompleted } = require("../../services/adminNotification.service");
-const paymentService = require("../payment/payment.service");
-const geolocationService = require("../../services/geolocation.service");
-const pricingService = require("../../services/pricing.service");
+const { randomInt } = require('crypto');
+const mongoose = require('mongoose');
+const Provider = require('../../../models/ServiceProvider');
+const Product = require('../products/product.model');
+const Buyer = require('../../../models/ServiceUser');
+const Booking = require('../bookings/Bookings.model.js');
+const Staff = require('../business/staff.model.js');
+const notificationService = require('../../services/notification.service');
+const {
+  notifyKycCompleted,
+} = require('../../services/adminNotification.service');
+const paymentService = require('../payment/payment.service');
+const geolocationService = require('../../services/geolocation.service');
+const pricingService = require('../../services/pricing.service');
 const {
   BOOKING_ACCEPTANCE_WINDOW_MS,
   PAYMENT_WINDOW_MS,
-} = require("../bookings/booking-expiry.config");
+} = require('../bookings/booking-expiry.config');
 const {
   findProviderScheduleConflict,
-} = require("../bookings/booking-scheduling.service");
-const { sendEmailOtp } = require("../../config/emailVerification");
+} = require('../bookings/booking-scheduling.service');
+const { sendEmailOtp } = require('../../config/emailVerification');
+const { getPagination } = require('../../shared/utils/pagination');
+const {
+  parseCoordinates,
+  metersToKilometers,
+  buildGeoNearStage,
+} = require('../../shared/utils/geo');
 
 const STALE_LOCATION_MINUTES = Number(process.env.STALE_LOCATION_MINUTES || 10);
+const NEARBY_RADIUS_METERS = 50 * 1000;
 const PROVIDER_DIRECTORY_FIELDS =
-  "fullName email profilePicture job service servicePlace availableDays businessHours currentLocation rating reviews completedJobs city BusinessName yearsOfExperience workVisuals availability kycVerified";
+  'fullName email profilePicture job service servicePlace availableDays businessHours currentLocation rating reviews completedJobs city BusinessName yearsOfExperience workVisuals availability kycVerified';
 
 class ProviderController {
   async AccountType(req, res) {
@@ -29,7 +38,7 @@ class ProviderController {
       const { accountType } = req.body;
       const provider = await Provider.findById(req.user.id);
       if (!provider) {
-        return res.status(404).json({ message: "Provider not found" });
+        return res.status(404).json({ message: 'Provider not found' });
       }
 
       provider.accountType = accountType;
@@ -37,11 +46,11 @@ class ProviderController {
 
       res.status(200).json({
         success: true,
-        message: "Account type updated successfully",
+        message: 'Account type updated successfully',
         data: provider,
       });
     } catch (err) {
-      console.error("Account type update error:", err);
+      console.error('Account type update error:', err);
       res.status(500).json({ success: false, message: err.message });
     }
   }
@@ -52,44 +61,44 @@ class ProviderController {
 
       const provider = await Provider.findById(req.user.id);
       if (!provider) {
-        return res.status(404).json({ message: "Provider not found" });
+        return res.status(404).json({ message: 'Provider not found' });
       }
 
       const wasKycCompleted = Boolean(provider.kycCompleted);
       provider.gender = gender;
       provider.city = city;
       provider.address = address;
-      provider.nin= nin;
+      provider.nin = nin;
       provider.profilePicture = imageUrl;
       provider.kycLevel = Math.max(provider.kycLevel || 0, 2);
 
       await provider.save();
-      await notifyKycCompleted("provider", provider, wasKycCompleted);
+      await notifyKycCompleted('provider', provider, wasKycCompleted);
 
       res.status(200).json({
         success: true,
-        message: "Profile info updated successfully",
+        message: 'Profile info updated successfully',
         data: provider,
       });
     } catch (err) {
-      console.error("Profile update error:", err);
+      console.error('Profile update error:', err);
       res.status(500).json({ success: false, message: err.message });
     }
   }
 
   async updateProfileDetails(req, res) {
     const editableFields = [
-      "fullName",
-      "phoneNumber",
-      "profilePicture",
-      "dateOfBirth",
-      "gender",
-      "city",
-      "address",
-      "jobTitle",
-      "nin",
-      "ninImage",
-      "facialCapture",
+      'fullName',
+      'phoneNumber',
+      'profilePicture',
+      'dateOfBirth',
+      'gender',
+      'city',
+      'address',
+      'jobTitle',
+      'nin',
+      'ninImage',
+      'facialCapture',
     ];
     const body = req.body || {};
     const fields = Object.keys(body);
@@ -97,7 +106,7 @@ class ProviderController {
     if (fields.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "At least one profile field must be provided",
+        message: 'At least one profile field must be provided',
       });
     }
 
@@ -112,37 +121,37 @@ class ProviderController {
     }
 
     for (const [field, value] of Object.entries(body)) {
-      if (typeof value !== "string") {
+      if (typeof value !== 'string') {
         return res.status(400).json({
           success: false,
           message: `${field} must be a string`,
         });
       }
 
-      if (field === "fullName" && value.trim().length === 0) {
+      if (field === 'fullName' && value.trim().length === 0) {
         return res.status(400).json({
           success: false,
-          message: "fullName must be a non-empty string",
+          message: 'fullName must be a non-empty string',
         });
       }
 
-      if (field === "phoneNumber" && value.trim().length === 0) {
+      if (field === 'phoneNumber' && value.trim().length === 0) {
         return res.status(400).json({
           success: false,
-          message: "phoneNumber must be a non-empty string",
+          message: 'phoneNumber must be a non-empty string',
         });
       }
 
-      if (field === "nin" && value !== "" && !/^\d{11}$/.test(value.trim())) {
+      if (field === 'nin' && value !== '' && !/^\d{11}$/.test(value.trim())) {
         return res.status(400).json({
           success: false,
-          message: "nin must be exactly 11 digits",
+          message: 'nin must be exactly 11 digits',
         });
       }
 
       if (
-        field === "dateOfBirth" &&
-        value !== "" &&
+        field === 'dateOfBirth' &&
+        value !== '' &&
         (!/^\d{4}-\d{2}-\d{2}$/.test(value) ||
           Number.isNaN(Date.parse(`${value}T00:00:00.000Z`)) ||
           new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) !==
@@ -150,24 +159,24 @@ class ProviderController {
       ) {
         return res.status(400).json({
           success: false,
-          message: "dateOfBirth must be a valid date in YYYY-MM-DD format",
+          message: 'dateOfBirth must be a valid date in YYYY-MM-DD format',
         });
       }
     }
 
     try {
-      const provider = await Provider.findById(req.user.id).select("+nin");
+      const provider = await Provider.findById(req.user.id).select('+nin');
       if (!provider) {
         return res
           .status(404)
-          .json({ success: false, message: "Provider not found" });
+          .json({ success: false, message: 'Provider not found' });
       }
 
-      if (fields.includes("profilePicture") && !provider.kycVerified) {
+      if (fields.includes('profilePicture') && !provider.kycVerified) {
         return res.status(403).json({
           success: false,
           message:
-            "You will only be able to update your profile picture once your account is verified",
+            'You will only be able to update your profile picture once your account is verified',
         });
       }
 
@@ -177,13 +186,13 @@ class ProviderController {
 
       if (
         fields.some((field) =>
-          ["nin", "ninImage", "facialCapture"].includes(field),
+          ['nin', 'ninImage', 'facialCapture'].includes(field),
         )
       ) {
         provider.kycVerified = false;
         provider.kycVerifiedAt = null;
       }
-      if (fields.some((field) => ["nin", "ninImage"].includes(field))) {
+      if (fields.some((field) => ['nin', 'ninImage'].includes(field))) {
         provider.ninVerified = false;
         provider.ninVerifiedAt = null;
       }
@@ -191,23 +200,23 @@ class ProviderController {
       await provider.save();
 
       const data = {};
-      for (const field of [...editableFields, "ninVerified", "ninVerifiedAt"]) {
+      for (const field of [...editableFields, 'ninVerified', 'ninVerifiedAt']) {
         data[field] = provider[field] ?? null;
       }
 
       return res.status(200).json({
         success: true,
-        message: "Provider profile updated successfully",
+        message: 'Provider profile updated successfully',
         data,
       });
     } catch (err) {
       if (err.code === 11000 && err.keyPattern?.phoneNumber) {
         return res.status(409).json({
           success: false,
-          message: "phoneNumber is already in use",
+          message: 'phoneNumber is already in use',
         });
       }
-      console.error("Provider profile details update error:", err);
+      console.error('Provider profile details update error:', err);
       return res.status(500).json({ success: false, message: err.message });
     }
   }
@@ -218,7 +227,7 @@ class ProviderController {
 
       const provider = await Provider.findById(req.user.id);
       if (!provider) {
-        return res.status(404).json({ message: "Provider not found" });
+        return res.status(404).json({ message: 'Provider not found' });
       }
 
       provider.BusinessName = BusinessName;
@@ -230,11 +239,11 @@ class ProviderController {
 
       res.status(200).json({
         success: true,
-        message: "Business info updated successfully",
+        message: 'Business info updated successfully',
         data: provider,
       });
     } catch (err) {
-      console.error("Business update error:", err);
+      console.error('Business update error:', err);
       res.status(500).json({ success: false, message: err.message });
     }
   }
@@ -253,19 +262,19 @@ class ProviderController {
       } = req.body;
 
       if (!job) {
-        return res.status(400).json({ message: "Please provide job data" });
+        return res.status(400).json({ message: 'Please provide job data' });
       }
 
       const provider = await Provider.findById(req.user.id);
       if (!provider) {
-        return res.status(404).json({ message: "Provider not found" });
+        return res.status(404).json({ message: 'Provider not found' });
       }
 
       const wasKycCompleted = Boolean(provider.kycCompleted);
 
       if (job) {
         if (!Array.isArray(job)) {
-          return res.status(400).json({ message: "Job must be an array" });
+          return res.status(400).json({ message: 'Job must be an array' });
         }
 
         provider.job = job.map((item) => ({
@@ -292,7 +301,7 @@ class ProviderController {
         if (!Array.isArray(workVisuals)) {
           return res
             .status(400)
-            .json({ message: "Work visuals must be an array" });
+            .json({ message: 'Work visuals must be an array' });
         }
 
         provider.workVisuals = workVisuals.map((item) => ({
@@ -319,15 +328,15 @@ class ProviderController {
       provider.kycLevel = Math.max(provider.kycLevel || 0, 4);
 
       await provider.save();
-      await notifyKycCompleted("provider", provider, wasKycCompleted);
+      await notifyKycCompleted('provider', provider, wasKycCompleted);
 
       res.status(200).json({
         success: true,
-        message: "Provider job/service info updated successfully",
+        message: 'Provider job/service info updated successfully',
         data: provider,
       });
     } catch (err) {
-      console.error("Update error:", err);
+      console.error('Update error:', err);
       res.status(500).json({ success: false, message: err.message });
     }
   }
@@ -347,50 +356,50 @@ class ProviderController {
       } = req.body || {};
 
       if (service !== undefined && !Array.isArray(service)) {
-        return res.status(400).json({ message: "Service must be an array" });
+        return res.status(400).json({ message: 'Service must be an array' });
       }
 
       if (
         yearsOfExperience !== undefined &&
-        (typeof yearsOfExperience !== "number" || yearsOfExperience < 0)
+        (typeof yearsOfExperience !== 'number' || yearsOfExperience < 0)
       ) {
         return res.status(400).json({
-          message: "Years of experience must be a non-negative number",
+          message: 'Years of experience must be a non-negative number',
         });
       }
 
       if (availableDays !== undefined && !Array.isArray(availableDays)) {
         return res
           .status(400)
-          .json({ message: "Available days must be an array" });
+          .json({ message: 'Available days must be an array' });
       }
 
       if (
         businessHours !== undefined &&
-        (typeof businessHours !== "object" ||
+        (typeof businessHours !== 'object' ||
           businessHours === null ||
           Array.isArray(businessHours))
       ) {
         return res
           .status(400)
-          .json({ message: "Business hours must be an object" });
+          .json({ message: 'Business hours must be an object' });
       }
 
       if (servicePlace !== undefined && !Array.isArray(servicePlace)) {
         return res
           .status(400)
-          .json({ message: "Service place must be an array" });
+          .json({ message: 'Service place must be an array' });
       }
 
       if (workVisuals !== undefined && !Array.isArray(workVisuals)) {
         return res
           .status(400)
-          .json({ message: "Work visuals must be an array" });
+          .json({ message: 'Work visuals must be an array' });
       }
 
       const provider = await Provider.findById(req.user.id);
       if (!provider) {
-        return res.status(404).json({ message: "Provider not found" });
+        return res.status(404).json({ message: 'Provider not found' });
       }
 
       const wasKycCompleted = Boolean(provider.kycCompleted);
@@ -450,14 +459,14 @@ class ProviderController {
       provider.kycLevel = Math.max(provider.kycLevel || 0, 4);
 
       await provider.save();
-      await notifyKycCompleted("provider", provider, wasKycCompleted);
+      await notifyKycCompleted('provider', provider, wasKycCompleted);
 
       return res.status(200).json({
         success: true,
         message:
-          req.method === "PATCH"
-            ? "Service details updated successfully"
-            : "Service details added successfully",
+          req.method === 'PATCH'
+            ? 'Service details updated successfully'
+            : 'Service details added successfully',
         data: {
           service: provider.service,
           yearsOfExperience: provider.yearsOfExperience,
@@ -471,7 +480,7 @@ class ProviderController {
         },
       });
     } catch (err) {
-      console.error("Add service details error:", err);
+      console.error('Add service details error:', err);
       return res.status(500).json({ success: false, message: err.message });
     }
   }
@@ -481,13 +490,13 @@ class ProviderController {
       const { workVisuals } = req.body;
       const provider = await Provider.findById(req.user.id);
       if (!provider) {
-        return res.status(404).json({ message: "Provider not found" });
+        return res.status(404).json({ message: 'Provider not found' });
       }
 
       if (!Array.isArray(workVisuals)) {
         return res
           .status(400)
-          .json({ message: "Work visuals must be an array" });
+          .json({ message: 'Work visuals must be an array' });
       }
 
       provider.workVisuals = workVisuals.map((item) => ({
@@ -499,11 +508,11 @@ class ProviderController {
 
       res.status(200).json({
         success: true,
-        message: "Work visuals updated successfully",
+        message: 'Work visuals updated successfully',
         data: provider.workVisuals,
       });
     } catch (err) {
-      console.error("Update error:", err);
+      console.error('Update error:', err);
       res.status(500).json({ success: false, message: err.message });
     }
   }
@@ -513,12 +522,12 @@ class ProviderController {
       const { imageUrl } = req.body;
 
       if (!imageUrl) {
-        return res.status(400).json({ message: "Image URL is required" });
+        return res.status(400).json({ message: 'Image URL is required' });
       }
 
       const provider = await Provider.findById(req.user.id);
       if (!provider) {
-        return res.status(404).json({ message: "Provider not found" });
+        return res.status(404).json({ message: 'Provider not found' });
       }
 
       const wasKycCompleted = Boolean(provider.kycCompleted);
@@ -527,15 +536,15 @@ class ProviderController {
       provider.kycLevel = Math.max(provider.kycLevel || 0, 3);
 
       await provider.save();
-      await notifyKycCompleted("provider", provider, wasKycCompleted);
+      await notifyKycCompleted('provider', provider, wasKycCompleted);
 
       res.status(200).json({
         success: true,
-        message: "Facial capture updated successfully",
+        message: 'Facial capture updated successfully',
         facialCapture: provider.facialCapture,
       });
     } catch (err) {
-      console.error("Facial capture error:", err);
+      console.error('Facial capture error:', err);
       res.status(500).json({ success: false, message: err.message });
     }
   }
@@ -545,19 +554,19 @@ class ProviderController {
       const { imageUrl } = req.body;
 
       if (!imageUrl) {
-        return res.status(400).json({ message: "Image URL is required" });
+        return res.status(400).json({ message: 'Image URL is required' });
       }
 
       const provider = await Provider.findById(req.user.id);
       if (!provider) {
-        return res.status(404).json({ message: "Provider not found" });
+        return res.status(404).json({ message: 'Provider not found' });
       }
 
       if (!provider.kycVerified) {
         return res.status(403).json({
           success: false,
           message:
-            "You will only be able to update your profile picture once your account is verified",
+            'You will only be able to update your profile picture once your account is verified',
         });
       }
 
@@ -567,11 +576,11 @@ class ProviderController {
 
       res.status(200).json({
         success: true,
-        message: "Profile picture edited successfully",
+        message: 'Profile picture edited successfully',
         profilePicture: provider.profilePicture,
       });
     } catch (err) {
-      console.error("Profile picture error:", err);
+      console.error('Profile picture error:', err);
       res.status(500).json({ success: false, message: err.message });
     }
   }
@@ -582,7 +591,7 @@ class ProviderController {
 
       const provider = await Provider.findById(req.user.id);
       if (!provider) {
-        return res.status(404).json({ message: "Provider not found" });
+        return res.status(404).json({ message: 'Provider not found' });
       }
 
       provider.accountName = accountName;
@@ -594,7 +603,7 @@ class ProviderController {
 
       res.status(200).json({
         success: true,
-        message: "Account info updated successfully",
+        message: 'Account info updated successfully',
         data: {
           accountName: provider.accountName,
           accountNumber: provider.accountNumber,
@@ -603,7 +612,7 @@ class ProviderController {
         },
       });
     } catch (err) {
-      console.error("Account update error:", err);
+      console.error('Account update error:', err);
       res.status(500).json({ success: false, message: err.message });
     }
   }
@@ -611,20 +620,20 @@ class ProviderController {
   async getDashboardStats(req, res) {
     try {
       const providerId = req.user.id;
-      const period = String(req.query.period || "week").toLowerCase();
+      const period = String(req.query.period || 'week').toLowerCase();
       const periodDays = { week: 7, month: 30, year: 90 };
       if (!periodDays[period]) {
         return res.status(400).json({
           success: false,
-          message: "period must be one of: week, month, year",
+          message: 'period must be one of: week, month, year',
         });
       }
 
       // Get wallet balance (more accurate!)
-      const walletService = require("../wallet/wallet.service");
+      const walletService = require('../wallet/wallet.service');
       const walletBalance = await walletService.getBalance(
         providerId,
-        "Provider",
+        'Provider',
       );
 
       const now = new Date();
@@ -651,18 +660,18 @@ class ProviderController {
         Booking.countDocuments({
           providerId,
           status: {
-            $in: ["in_progress", "paid_escrow", "paid_escrow_scheduled"],
+            $in: ['in_progress', 'paid_escrow', 'paid_escrow_scheduled'],
           },
         }),
         Booking.countDocuments({
           providerId,
-          status: { $in: ["completed", "funds_released"] },
+          status: { $in: ['completed', 'funds_released'] },
         }),
         Booking.aggregate([
           {
             $match: {
               providerId,
-              status: { $in: ["completed", "funds_released"] },
+              status: { $in: ['completed', 'funds_released'] },
             },
           },
           {
@@ -670,8 +679,8 @@ class ProviderController {
               createdAt: 1,
               providerNet: {
                 $subtract: [
-                  "$agreedPrice",
-                  { $ifNull: ["$providerCommission", 0] },
+                  '$agreedPrice',
+                  { $ifNull: ['$providerCommission', 0] },
                 ],
               },
             },
@@ -679,24 +688,24 @@ class ProviderController {
           {
             $facet: {
               total: [
-                { $group: { _id: null, amount: { $sum: "$providerNet" } } },
+                { $group: { _id: null, amount: { $sum: '$providerNet' } } },
               ],
               last7Days: [
                 { $match: { createdAt: { $gte: sevenDaysAgo } } },
-                { $group: { _id: null, amount: { $sum: "$providerNet" } } },
+                { $group: { _id: null, amount: { $sum: '$providerNet' } } },
               ],
               last30Days: [
                 { $match: { createdAt: { $gte: thirtyDaysAgo } } },
-                { $group: { _id: null, amount: { $sum: "$providerNet" } } },
+                { $group: { _id: null, amount: { $sum: '$providerNet' } } },
               ],
               dailyWeek: [
                 { $match: { createdAt: { $gte: sevenDaysAgo } } },
                 {
                   $group: {
                     _id: {
-                      $dateToString: { format: "%Y-%m-%d", date: "$createdAt" },
+                      $dateToString: { format: '%Y-%m-%d', date: '$createdAt' },
                     },
-                    amount: { $sum: "$providerNet" },
+                    amount: { $sum: '$providerNet' },
                   },
                 },
                 { $sort: { _id: 1 } },
@@ -706,9 +715,9 @@ class ProviderController {
                 {
                   $group: {
                     _id: {
-                      $dateToString: { format: "%Y-%m-%d", date: "$createdAt" },
+                      $dateToString: { format: '%Y-%m-%d', date: '$createdAt' },
                     },
-                    amount: { $sum: "$providerNet" },
+                    amount: { $sum: '$providerNet' },
                   },
                 },
                 { $sort: { _id: 1 } },
@@ -718,9 +727,9 @@ class ProviderController {
                 {
                   $group: {
                     _id: {
-                      $dateToString: { format: "%Y-%m", date: "$createdAt" },
+                      $dateToString: { format: '%Y-%m', date: '$createdAt' },
                     },
-                    amount: { $sum: "$providerNet" },
+                    amount: { $sum: '$providerNet' },
                   },
                 },
                 { $sort: { _id: 1 } },
@@ -735,7 +744,7 @@ class ProviderController {
               createdAt: 1,
               responseMinutes: {
                 $divide: [
-                  { $subtract: ["$acceptedAt", "$createdAt"] },
+                  { $subtract: ['$acceptedAt', '$createdAt'] },
                   1000 * 60,
                 ],
               },
@@ -746,19 +755,19 @@ class ProviderController {
               week: [
                 { $match: { createdAt: { $gte: sevenDaysAgo } } },
                 {
-                  $group: { _id: null, average: { $avg: "$responseMinutes" } },
+                  $group: { _id: null, average: { $avg: '$responseMinutes' } },
                 },
               ],
               month: [
                 { $match: { createdAt: { $gte: thirtyDaysAgo } } },
                 {
-                  $group: { _id: null, average: { $avg: "$responseMinutes" } },
+                  $group: { _id: null, average: { $avg: '$responseMinutes' } },
                 },
               ],
               year: [
                 { $match: { createdAt: { $gte: ninetyDaysAgo } } },
                 {
-                  $group: { _id: null, average: { $avg: "$responseMinutes" } },
+                  $group: { _id: null, average: { $avg: '$responseMinutes' } },
                 },
               ],
             },
@@ -768,7 +777,7 @@ class ProviderController {
           { $match: { providerId } },
           {
             $group: {
-              _id: { $dayOfWeek: "$createdAt" },
+              _id: { $dayOfWeek: '$createdAt' },
               count: { $sum: 1 },
             },
           },
@@ -778,7 +787,7 @@ class ProviderController {
           { $match: { providerId } },
           {
             $group: {
-              _id: { $hour: "$createdAt" },
+              _id: { $hour: '$createdAt' },
               count: { $sum: 1 },
             },
           },
@@ -797,7 +806,7 @@ class ProviderController {
         threeMonths: averageFacet.year?.[0]?.average || 0,
       };
       const averageResponseMinutes =
-        period === "year"
+        period === 'year'
           ? averageResponseByPeriod.threeMonths
           : averageResponseByPeriod[period];
 
@@ -805,10 +814,10 @@ class ProviderController {
         const amounts = new Map(rows.map((row) => [row._id, row.amount]));
         return Array.from({ length: count }, (_, index) => {
           const date = new Date(startDate);
-          if (unit === "day") date.setUTCDate(date.getUTCDate() + index);
+          if (unit === 'day') date.setUTCDate(date.getUTCDate() + index);
           else date.setUTCMonth(date.getUTCMonth() + index);
           const key =
-            unit === "day"
+            unit === 'day'
               ? date.toISOString().slice(0, 10)
               : date.toISOString().slice(0, 7);
           return { period: key, amount: amounts.get(key) || 0 };
@@ -824,7 +833,7 @@ class ProviderController {
           ),
         ),
         7,
-        "day",
+        'day',
       );
       const monthRevenue = fillSeries(
         revenueFacet.dailyMonth || [],
@@ -836,23 +845,23 @@ class ProviderController {
           ),
         ),
         30,
-        "day",
+        'day',
       );
       const yearRevenue = fillSeries(
         revenueFacet.monthlyYear || [],
         new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1)),
         12,
-        "month",
+        'month',
       );
 
       const dayNames = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
+        'Sunday',
+        'Monday',
+        'Tuesday',
+        'Wednesday',
+        'Thursday',
+        'Friday',
+        'Saturday',
       ];
       const bookingsByDayOfWeek = bookingsByDay.map((item) => ({
         day: dayNames[(item._id || 1) - 1],
@@ -887,9 +896,9 @@ class ProviderController {
             last30Days: last30DaysRevenue,
             period,
             chart:
-              period === "week"
+              period === 'week'
                 ? weekRevenue
-                : period === "month"
+                : period === 'month'
                   ? monthRevenue
                   : yearRevenue,
             byPeriod: {
@@ -918,10 +927,10 @@ class ProviderController {
         },
       });
     } catch (error) {
-      console.error("Get dashboard stats error:", error);
+      console.error('Get dashboard stats error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error fetching dashboard statistics",
+        message: 'Error fetching dashboard statistics',
         error: error.message,
       });
     }
@@ -931,7 +940,7 @@ class ProviderController {
     try {
       const { email } = req.body;
       if (!email) {
-        return res.status(400).json({ message: "Email is required" });
+        return res.status(400).json({ message: 'Email is required' });
       }
 
       const normalizedEmail = String(email).trim().toLowerCase();
@@ -941,24 +950,26 @@ class ProviderController {
       if (authEmail && authEmail !== normalizedEmail) {
         return res
           .status(403)
-          .json({ message: "Email does not match authenticated user" });
+          .json({ message: 'Email does not match authenticated user' });
       }
 
       const provider = await Provider.findOne({
         email: normalizedEmail,
       }).select(
-        "kycLevel kycCompleted kycVerified email lastVerificationOtpSentAt isActive isDeleted",
+        'kycLevel kycCompleted kycVerified email lastVerificationOtpSentAt isActive isDeleted',
       );
       if (!provider) {
-        return res.status(200).json({ message: "This is a new customer" });
+        return res.status(200).json({ message: 'This is a new customer' });
       }
       if (provider.isDeleted) {
-        return res.status(403).json({ success: false, message: "Account deleted" });
+        return res
+          .status(403)
+          .json({ success: false, message: 'Account deleted' });
       }
       if (provider.isActive === false) {
         return res
           .status(403)
-          .json({ success: false, message: "Account deactivated" });
+          .json({ success: false, message: 'Account deactivated' });
       }
 
       const kycLevel = provider.kycLevel || 0;
@@ -971,7 +982,7 @@ class ProviderController {
         if (lastOtpSentAt && now.getTime() - lastOtpSentAt < 60_000) {
           return res.status(429).json({
             success: false,
-            message: "Please wait before requesting another OTP",
+            message: 'Please wait before requesting another OTP',
           });
         }
 
@@ -992,7 +1003,7 @@ class ProviderController {
             await provider.save();
           } catch (cleanupError) {
             console.error(
-              "Failed to clear provider OTP after email delivery failure:",
+              'Failed to clear provider OTP after email delivery failure:',
               cleanupError,
             );
           }
@@ -1003,8 +1014,8 @@ class ProviderController {
       return res.status(200).json({
         success: true,
         message: otpSent
-          ? "OTP sent to provider email"
-          : "KYC level fetched successfully",
+          ? 'OTP sent to provider email'
+          : 'KYC level fetched successfully',
         data: {
           kycLevel,
           kycCompleted: !!provider.kycCompleted,
@@ -1013,10 +1024,10 @@ class ProviderController {
         },
       });
     } catch (error) {
-      console.error("Get KYC level error:", error);
+      console.error('Get KYC level error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error fetching KYC level",
+        message: 'Error fetching KYC level',
         error: error.message,
       });
     }
@@ -1278,7 +1289,7 @@ class ProviderController {
       if (!latitude || !longitude) {
         return res.status(400).json({
           success: false,
-          message: "Latitude and longitude are required",
+          message: 'Latitude and longitude are required',
         });
       }
 
@@ -1290,7 +1301,7 @@ class ProviderController {
       ) {
         return res.status(400).json({
           success: false,
-          message: "Invalid coordinates",
+          message: 'Invalid coordinates',
         });
       }
 
@@ -1298,14 +1309,14 @@ class ProviderController {
       if (!existingProvider) {
         return res.status(404).json({
           success: false,
-          message: "Provider not found",
+          message: 'Provider not found',
         });
       }
 
       if (!existingProvider.kycVerified) {
         return res.status(403).json({
           success: false,
-          message: "KYC verification required to update location",
+          message: 'KYC verification required to update location',
         });
       }
       const finalAddress = await geolocationService.resolveLocationAddress({
@@ -1329,19 +1340,18 @@ class ProviderController {
           Number(latitude),
           Number(longitude),
         ) <= 0.5;
-      const addressCoordinates =
-        keepAddressAnchor
-          ? oldAddressCoordinates
-          : [Number(longitude), Number(latitude)];
+      const addressCoordinates = keepAddressAnchor
+        ? oldAddressCoordinates
+        : [Number(longitude), Number(latitude)];
 
       const provider = await Provider.findByIdAndUpdate(
         providerId,
         {
           $set: {
-            "currentLocation.type": "Point",
-            "currentLocation.coordinates": [longitude, latitude],
-            "currentLocation.address": finalAddress,
-            "currentLocation.addressCoordinates": addressCoordinates,
+            'currentLocation.type': 'Point',
+            'currentLocation.coordinates': [longitude, latitude],
+            'currentLocation.address': finalAddress,
+            'currentLocation.addressCoordinates': addressCoordinates,
             lastLocationUpdate: new Date(),
           },
         },
@@ -1355,17 +1365,17 @@ class ProviderController {
 
       return res.status(200).json({
         success: true,
-        message: "Location updated successfully",
+        message: 'Location updated successfully',
         data: {
           currentLocation: provider.currentLocation,
           lastLocationUpdate: provider.lastLocationUpdate,
         },
       });
     } catch (error) {
-      console.error("Update location error:", error);
+      console.error('Update location error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error updating location",
+        message: 'Error updating location',
         error: error.message,
       });
     }
@@ -1374,11 +1384,11 @@ class ProviderController {
   async getAllProviders(req, res) {
     try {
       const service = String(
-        req.query.service || req.query["job.service"] || "",
+        req.query.service || req.query['job.service'] || '',
       ).trim();
-      const serviceName = String(req.query.serviceName || "").trim();
+      const serviceName = String(req.query.serviceName || '').trim();
       const price =
-        req.query.price === undefined ? "" : String(req.query.price).trim();
+        req.query.price === undefined ? '' : String(req.query.price).trim();
       const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
       const limit = Math.min(
         Math.max(parseInt(req.query.limit, 10) || 20, 1),
@@ -1390,7 +1400,7 @@ class ProviderController {
         isDeleted: { $ne: true },
       };
 
-      if (req.query.rating !== undefined && req.query.rating !== "") {
+      if (req.query.rating !== undefined && req.query.rating !== '') {
         const minimumRating = Number(req.query.rating);
         if (
           !Number.isFinite(minimumRating) ||
@@ -1399,17 +1409,17 @@ class ProviderController {
         ) {
           return res.status(400).json({
             success: false,
-            message: "rating must be a number between 0 and 5",
+            message: 'rating must be a number between 0 and 5',
           });
         }
-        query["rating.average"] = { $gte: minimumRating };
+        query['rating.average'] = { $gte: minimumRating };
       }
 
-      if (service && service.toLowerCase() !== "all") {
-        const escapedService = service.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        query["job.service"] = {
+      if (service && service.toLowerCase() !== 'all') {
+        const escapedService = service.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        query['job.service'] = {
           $regex: `^${escapedService}$`,
-          $options: "i",
+          $options: 'i',
         };
       }
 
@@ -1417,18 +1427,18 @@ class ProviderController {
       if (serviceName) {
         const escapedServiceName = serviceName.replace(
           /[.*+?^${}()|[\]\\]/g,
-          "\\$&",
+          '\\$&',
         );
         serviceFilter.serviceName = {
           $regex: `^${escapedServiceName}$`,
-          $options: "i",
+          $options: 'i',
         };
       }
       if (price) {
-        const escapedPrice = price.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const escapedPrice = price.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         serviceFilter.price = {
           $regex: `^${escapedPrice}$`,
-          $options: "i",
+          $options: 'i',
         };
       }
       if (Object.keys(serviceFilter).length > 0) {
@@ -1445,18 +1455,24 @@ class ProviderController {
         Provider.countDocuments(query),
       ]);
 
-      const products = await Product.find({ ownerType: "provider", owner: { $in: providers.map((p) => p._id) }, status: "approved" }).lean();
+      const products = await Product.find({
+        ownerType: 'provider',
+        owner: { $in: providers.map((p) => p._id) },
+        status: 'approved',
+      }).lean();
       const productsByOwner = new Map();
       products.forEach((product) => {
         const key = String(product.owner);
         if (!productsByOwner.has(key)) productsByOwner.set(key, []);
         productsByOwner.get(key).push(product);
       });
-      providers.forEach((provider) => { provider.products = productsByOwner.get(String(provider._id)) || []; });
+      providers.forEach((provider) => {
+        provider.products = productsByOwner.get(String(provider._id)) || [];
+      });
 
       return res.status(200).json({
         success: true,
-        service: service || "all",
+        service: service || 'all',
         serviceName: serviceName || undefined,
         price: price || undefined,
         rating:
@@ -1468,10 +1484,10 @@ class ProviderController {
         data: providers,
       });
     } catch (error) {
-      console.error("Get all providers error:", error);
+      console.error('Get all providers error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error fetching providers",
+        message: 'Error fetching providers',
         error: error.message,
       });
     }
@@ -1483,7 +1499,7 @@ class ProviderController {
       if (!/^[a-f\d]{24}$/i.test(id)) {
         return res.status(400).json({
           success: false,
-          message: "Invalid provider ID",
+          message: 'Invalid provider ID',
         });
       }
 
@@ -1498,21 +1514,25 @@ class ProviderController {
       if (!provider) {
         return res.status(404).json({
           success: false,
-          message: "Provider not found",
+          message: 'Provider not found',
         });
       }
 
-      provider.products = await Product.find({ ownerType: "provider", owner: provider._id, status: "approved" }).lean();
+      provider.products = await Product.find({
+        ownerType: 'provider',
+        owner: provider._id,
+        status: 'approved',
+      }).lean();
 
       return res.status(200).json({
         success: true,
         data: provider,
       });
     } catch (error) {
-      console.error("Get provider by ID error:", error);
+      console.error('Get provider by ID error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error fetching provider",
+        message: 'Error fetching provider',
         error: error.message,
       });
     }
@@ -1591,6 +1611,100 @@ class ProviderController {
   // }
 
   /**
+   * Find nearby providers
+   * POST /api/v1/provider/nearby
+   *
+   * Returns active, non-deleted individual providers with a saved location
+   * within 50 km, ordered nearest-first. Availability/online/freshness are not
+   * required so providers remain discoverable when they are not available.
+   */
+  async getNearbyProviders(req, res) {
+    const coordinates = parseCoordinates(req.body);
+    if (!coordinates) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid numeric latitude and longitude are required',
+      });
+    }
+
+    const { page, limit, skip } = getPagination(req);
+
+    try {
+      const resultLimit = skip + limit;
+      const [result] = await Provider.aggregate([
+        buildGeoNearStage({
+          latitude: coordinates.latitude,
+          longitude: coordinates.longitude,
+          maxDistanceMeters: NEARBY_RADIUS_METERS,
+          query: {
+            isActive: true,
+            isDeleted: { $ne: true },
+            'currentLocation.coordinates': { $exists: true, $ne: [] },
+          },
+        }),
+        {
+          $facet: {
+            metadata: [{ $count: 'total' }],
+            results: [
+              // $geoNear already returns nearest-first; the id tie-breaker keeps
+              // equal-distance results stable across pages.
+              { $sort: { distanceMeters: 1, _id: 1 } },
+              { $limit: resultLimit },
+              {
+                $project: {
+                  _id: 0,
+                  id: { $toString: '$_id' },
+                  accountType: { $literal: 'provider' },
+                  providerAccountType: '$accountType',
+                  fullName: { $ifNull: ['$fullName', '$BusinessName'] },
+                  BusinessName: 1,
+                  profilePicture: 1,
+                  rating: 1,
+                  services: '$service',
+                  jobs: '$job',
+                  distanceMeters: 1,
+                },
+              },
+            ],
+          },
+        },
+      ]);
+
+      const facet = result || { metadata: [], results: [] };
+      const total = facet.metadata?.[0]?.total || 0;
+      const data = facet.results
+        .sort(
+          (a, b) =>
+            a.distanceMeters - b.distanceMeters || a.id.localeCompare(b.id),
+        )
+        .slice(skip, resultLimit)
+        .map(({ distanceMeters, ...provider }) => ({
+          ...provider,
+          distanceKm: metersToKilometers(distanceMeters),
+        }));
+
+      return res.status(200).json({
+        success: true,
+        count: data.length,
+        data,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit) || 1,
+        },
+        radiusKm: NEARBY_RADIUS_METERS / 1000,
+      });
+    } catch (error) {
+      console.error('Nearby providers search error:', error);
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to find nearby providers',
+      });
+    }
+  }
+
+  /**
    * Toggle availability
    * PUT /api/provider/availability/toggle
    */
@@ -1599,10 +1713,10 @@ class ProviderController {
       const providerId = req.user.id;
       const { isAvailable } = req.body || {};
 
-      if (typeof isAvailable !== "boolean") {
+      if (typeof isAvailable !== 'boolean') {
         return res.status(400).json({
           success: false,
-          message: "isAvailable (boolean) is required",
+          message: 'isAvailable (boolean) is required',
         });
       }
 
@@ -1610,14 +1724,14 @@ class ProviderController {
       if (!provider) {
         return res.status(404).json({
           success: false,
-          message: "Provider not found",
+          message: 'Provider not found',
         });
       }
 
       if (!provider.kycVerified) {
         return res.status(403).json({
           success: false,
-          message: "KYC verification required to toggle availability",
+          message: 'KYC verification required to toggle availability',
         });
       }
 
@@ -1627,16 +1741,16 @@ class ProviderController {
 
       return res.status(200).json({
         success: true,
-        message: `Availability set to ${isAvailable ? "available" : "unavailable"}`,
+        message: `Availability set to ${isAvailable ? 'available' : 'unavailable'}`,
         data: {
           isAvailable: provider.availability.isAvailable,
         },
       });
     } catch (error) {
-      console.error("Toggle availability error:", error);
+      console.error('Toggle availability error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error toggling availability",
+        message: 'Error toggling availability',
         error: error.message,
       });
     }
@@ -1653,10 +1767,10 @@ class ProviderController {
       }
 
       const bookings = await Booking.find(query)
-        .populate("userId", "fullName profilePicture phoneNumber email")
+        .populate('userId', 'fullName profilePicture phoneNumber email')
         .populate(
-          "providerId",
-          "fullName profilePicture phoneNumber email workVisuals.pictures currentLocation lastLocationUpdate",
+          'providerId',
+          'fullName profilePicture phoneNumber email workVisuals.pictures currentLocation lastLocationUpdate',
         )
 
         .sort({ createdAt: -1 })
@@ -1690,10 +1804,10 @@ class ProviderController {
         total: count,
       });
     } catch (error) {
-      console.error("Get bookings error:", error);
+      console.error('Get bookings error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error fetching bookings",
+        message: 'Error fetching bookings',
         error: error.message,
       });
     }
@@ -1709,34 +1823,34 @@ class ProviderController {
       );
       const { businessStatus } = req.query;
       const allowedBusinessStatuses = [
-        "booking_requested",
-        "assigned",
-        "staff_assigned",
-        "in_progress",
-        "completed",
-        "cancelled",
+        'booking_requested',
+        'assigned',
+        'staff_assigned',
+        'in_progress',
+        'completed',
+        'cancelled',
       ];
 
-      if (
-        businessStatus &&
-        !allowedBusinessStatuses.includes(businessStatus)
-      ) {
+      if (businessStatus && !allowedBusinessStatuses.includes(businessStatus)) {
         return res.status(400).json({
           success: false,
-          message: `Invalid businessStatus. Allowed values: ${allowedBusinessStatuses.join(", ")}`,
+          message: `Invalid businessStatus. Allowed values: ${allowedBusinessStatuses.join(', ')}`,
         });
       }
 
       const query = {
-        "assignedStaff.provider": providerId,
+        'assignedStaff.provider': providerId,
         businessId: { $ne: null },
         businessStatus: businessStatus || { $ne: null },
       };
 
       const [bookings, total] = await Promise.all([
         Booking.find(query)
-          .populate("userId", "fullName profilePicture phoneNumber email")
-          .populate("businessId", "BusinessName fullName profilePicture phoneNumber")
+          .populate('userId', 'fullName profilePicture phoneNumber email')
+          .populate(
+            'businessId',
+            'BusinessName fullName profilePicture phoneNumber',
+          )
           .sort({ createdAt: -1 })
           .limit(limit)
           .skip((page - 1) * limit)
@@ -1752,10 +1866,10 @@ class ProviderController {
         total,
       });
     } catch (error) {
-      console.error("Get assigned business bookings error:", error);
+      console.error('Get assigned business bookings error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error fetching assigned business bookings",
+        message: 'Error fetching assigned business bookings',
         error: error.message,
       });
     }
@@ -1767,7 +1881,7 @@ class ProviderController {
       if (!mongoose.isValidObjectId(providerId)) {
         return res.status(400).json({
           success: false,
-          message: "Invalid provider ID",
+          message: 'Invalid provider ID',
         });
       }
 
@@ -1775,11 +1889,11 @@ class ProviderController {
       today.setHours(0, 0, 0, 0);
 
       const assignedBookingQuery = {
-        "assignedStaff.provider": new mongoose.Types.ObjectId(providerId),
+        'assignedStaff.provider': new mongoose.Types.ObjectId(providerId),
         businessId: { $ne: null },
         businessStatus: { $ne: null },
       };
-      const activeStatuses = ["assigned", "staff_assigned", "in_progress"];
+      const activeStatuses = ['assigned', 'staff_assigned', 'in_progress'];
 
       const [
         totalAssignedBookings,
@@ -1798,20 +1912,20 @@ class ProviderController {
         }),
         Booking.countDocuments({
           ...assignedBookingQuery,
-          businessStatus: "completed",
+          businessStatus: 'completed',
         }),
         Booking.countDocuments({
           ...assignedBookingQuery,
-          businessStatus: "cancelled",
-        }),
-        Booking.countDocuments({
-          ...assignedBookingQuery,
-          createdAt: { $gte: today },
+          businessStatus: 'cancelled',
         }),
         Booking.countDocuments({
           ...assignedBookingQuery,
           createdAt: { $gte: today },
-          businessStatus: "completed",
+        }),
+        Booking.countDocuments({
+          ...assignedBookingQuery,
+          createdAt: { $gte: today },
+          businessStatus: 'completed',
         }),
         Booking.countDocuments({
           ...assignedBookingQuery,
@@ -1822,13 +1936,13 @@ class ProviderController {
           {
             $match: {
               ...assignedBookingQuery,
-              "rating.score": { $gt: 0 },
+              'rating.score': { $gt: 0 },
             },
           },
           {
             $group: {
               _id: null,
-              average: { $avg: "$rating.score" },
+              average: { $avg: '$rating.score' },
               count: { $sum: 1 },
             },
           },
@@ -1856,10 +1970,10 @@ class ProviderController {
         },
       });
     } catch (error) {
-      console.error("Get business staff dashboard stats error:", error);
+      console.error('Get business staff dashboard stats error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error fetching business staff dashboard stats",
+        message: 'Error fetching business staff dashboard stats',
         error: error.message,
       });
     }
@@ -1877,19 +1991,19 @@ class ProviderController {
       if (!booking) {
         return res.status(404).json({
           success: false,
-          message: "Booking not found",
+          message: 'Booking not found',
         });
       }
 
       // 2️⃣ Status check
       if (
-        !["awaiting_provider_acceptance", "pending_providers"].includes(
+        !['awaiting_provider_acceptance', 'pending_providers'].includes(
           booking.status,
         )
       ) {
         return res.status(409).json({
           success: false,
-          message: "Booking is no longer available",
+          message: 'Booking is no longer available',
         });
       }
 
@@ -1901,7 +2015,7 @@ class ProviderController {
       if (scheduleConflict) {
         return res.status(409).json({
           success: false,
-          message: "You already have a booking during that time",
+          message: 'You already have a booking during that time',
           conflictingBookingId: scheduleConflict._id,
         });
       }
@@ -1920,18 +2034,18 @@ class ProviderController {
       if (Number(bookingPrice) === 0) {
         return res.status(400).json({
           success: false,
-          message: "You cannot accept a booking with a price of 0",
+          message: 'You cannot accept a booking with a price of 0',
         });
       }
 
       const providerData = await Provider.findById(providerId).select(
-        "currentLocation vehicleProductionYear job lastLocationUpdate",
+        'currentLocation vehicleProductionYear job lastLocationUpdate',
       );
 
       if (!providerData) {
         return res.status(404).json({
           success: false,
-          message: "Provider not found",
+          message: 'Provider not found',
         });
       }
 
@@ -1939,13 +2053,13 @@ class ProviderController {
         return res.status(400).json({
           success: false,
           message:
-            "Your location is unavailable. Please enable location and try again.",
+            'Your location is unavailable. Please enable location and try again.',
         });
       }
 
       // 4️⃣ Calculate provider ETA from their current location to pickup
       const isBike = providerData.job?.some(
-        (j) => j.title === "motorbike_rider",
+        (j) => j.title === 'motorbike_rider',
       );
       const avgSpeedKmh = isBike ? 15 : 20;
 
@@ -1957,7 +2071,7 @@ class ProviderController {
       if (!destinationCoordinates || destinationCoordinates.length !== 2) {
         return res.status(400).json({
           success: false,
-          message: "Booking location is unavailable",
+          message: 'Booking location is unavailable',
         });
       }
       const [pickupLng, pickupLat] = destinationCoordinates;
@@ -1990,12 +2104,12 @@ class ProviderController {
             { providerId: providerId }, // user selection — rider already chose this provider
           ],
           status: {
-            $in: ["awaiting_provider_acceptance", "pending_providers"],
+            $in: ['awaiting_provider_acceptance', 'pending_providers'],
           }, // re-check status atomically
         },
         {
           providerId,
-          status: "provider_selected",
+          status: 'provider_selected',
 
           selectedAt: acceptedAt,
           acceptedAt,
@@ -2003,15 +2117,15 @@ class ProviderController {
           expiredAt: null,
           distanceFromPickup: {
             value: parseFloat(distanceFromPickupKm.toFixed(2)),
-            unit: "km",
+            unit: 'km',
           },
           providerETA: {
             value: providerETAMinutes,
-            unit: "minutes",
+            unit: 'minutes',
           },
           bookingDuration: {
             value: totalDurationMinutes,
-            unit: "minutes",
+            unit: 'minutes',
             ...(booking.pickupLocation
               ? {
                   breakdown: {
@@ -2026,24 +2140,24 @@ class ProviderController {
           ),
         },
         { new: true },
-      ).populate("userId", "firstName lastName fcmToken");
+      ).populate('userId', 'firstName lastName fcmToken');
 
       if (!updatedBooking) {
         // Distinguish between the two failure reasons for clearer errors
         const freshBooking =
-          await Booking.findById(bookingId).select("status providerId");
+          await Booking.findById(bookingId).select('status providerId');
 
         if (!freshBooking) {
           return res.status(404).json({
             success: false,
-            message: "Booking not found",
+            message: 'Booking not found',
           });
         }
 
-        if (freshBooking.status === "enroute_to_pickup") {
+        if (freshBooking.status === 'enroute_to_pickup') {
           return res.status(409).json({
             success: false,
-            message: "Booking already taken by another provider",
+            message: 'Booking already taken by another provider',
           });
         }
 
@@ -2053,20 +2167,20 @@ class ProviderController {
         ) {
           return res.status(403).json({
             success: false,
-            message: "This booking was assigned to a different provider",
+            message: 'This booking was assigned to a different provider',
           });
         }
 
         return res.status(409).json({
           success: false,
-          message: "Booking is no longer available",
+          message: 'Booking is no longer available',
         });
       }
       // 6️⃣ Notifications
       await notificationService.notifyUser(updatedBooking.userId, {
-        type: "provider_accepted",
-        title: "Provider Accepted Your Booking",
-        message: "A provider accepted your service booking",
+        type: 'provider_accepted',
+        title: 'Provider Accepted Your Booking',
+        message: 'A provider accepted your service booking',
         bookingId: updatedBooking._id,
         providerId,
         providerETA: providerETAMinutes,
@@ -2077,14 +2191,14 @@ class ProviderController {
 
       return res.status(200).json({
         success: true,
-        message: "Booking accepted successfully",
+        message: 'Booking accepted successfully',
         data: updatedBooking,
       });
     } catch (error) {
-      console.error("Accept booking error:", error);
+      console.error('Accept booking error:', error);
       return res.status(500).json({
         success: false,
-        message: "Failed to accept booking",
+        message: 'Failed to accept booking',
         error: error.message,
       });
     }
@@ -2095,22 +2209,40 @@ class ProviderController {
       const { bookingId } = req.params;
       const { reason } = req.body;
 
-      const paidReviewStatuses = ["paid_escrow", "paid_escrow_scheduled", "in_progress", "arrived_at_pickup", "enroute_to_dropoff", "arrived_at_dropoff", "disputed"];
+      const paidReviewStatuses = [
+        'paid_escrow',
+        'paid_escrow_scheduled',
+        'in_progress',
+        'arrived_at_pickup',
+        'enroute_to_dropoff',
+        'arrived_at_dropoff',
+        'disputed',
+      ];
       let booking = await Booking.findOne({
         _id: bookingId,
         providerId,
-        status: { $in: ["provider_selected", "provider_accepted", ...paidReviewStatuses, "cancellation_requested"] },
+        status: {
+          $in: [
+            'provider_selected',
+            'provider_accepted',
+            ...paidReviewStatuses,
+            'cancellation_requested',
+          ],
+        },
       });
 
       if (!booking) {
         return res.status(404).json({
           success: false,
-          message: "Booking not found or already processed",
+          message: 'Booking not found or already processed',
         });
       }
 
-      if (booking.status === "cancellation_requested") {
-        return res.status(409).json({ success: false, message: "A cancellation request is already under review" });
+      if (booking.status === 'cancellation_requested') {
+        return res.status(409).json({
+          success: false,
+          message: 'A cancellation request is already under review',
+        });
       }
 
       if (paidReviewStatuses.includes(booking.status)) {
@@ -2123,10 +2255,10 @@ class ProviderController {
           },
           {
             $set: {
-              status: "cancellation_requested",
+              status: 'cancellation_requested',
               cancellationReason: reason,
               cancellationRequest: {
-                status: "pending",
+                status: 'pending',
                 previousStatus,
                 requestedAt: new Date(),
                 requestedBy: providerId,
@@ -2138,54 +2270,67 @@ class ProviderController {
         if (!booking) {
           return res.status(409).json({
             success: false,
-            message: "A cancellation request is already under review",
+            message: 'A cancellation request is already under review',
           });
         }
         await notificationService.notifyProvider(providerId, {
-          type: "booking_cancellation_requested",
-          title: "Cancellation Request Submitted",
-          message: "Your cancellation request is under review. The booking is temporarily locked while our team reviews it.",
+          type: 'booking_cancellation_requested',
+          title: 'Cancellation Request Submitted',
+          message:
+            'Your cancellation request is under review. The booking is temporarily locked while our team reviews it.',
           bookingId: booking._id,
         });
         await notificationService.notifyUser(booking.userId, {
-          type: "booking_cancellation_requested",
-          title: "Cancellation Request Received",
-          message: "Your provider has requested to cancel this booking. Our team will review it and get back to you soon.",
+          type: 'booking_cancellation_requested',
+          title: 'Cancellation Request Received',
+          message:
+            'Your provider has requested to cancel this booking. Our team will review it and get back to you soon.',
           bookingId: booking._id,
         });
         try {
-          const { sendCancellationRequestAdminEmail } = require("../../config/emailVerification");
-          const buyer = await Buyer.findById(booking.userId).select("firstName lastName fullName email").lean();
+          const {
+            sendCancellationRequestAdminEmail,
+          } = require('../../config/emailVerification');
+          const buyer = await Buyer.findById(booking.userId)
+            .select('firstName lastName fullName email')
+            .lean();
           await sendCancellationRequestAdminEmail(booking, reason, buyer || {});
         } catch (emailError) {
-          console.error("Failed to email admin about provider cancellation request:", emailError.message);
+          console.error(
+            'Failed to email admin about provider cancellation request:',
+            emailError.message,
+          );
         }
-        return res.status(200).json({ success: true, message: "Cancellation request submitted for review", data: booking });
+        return res.status(200).json({
+          success: true,
+          message: 'Cancellation request submitted for review',
+          data: booking,
+        });
       }
 
       booking.cancellationReason = reason;
-      booking.status = "cancelled";
+      booking.status = 'cancelled';
       booking.cancelledBy = providerId;
-      booking.cancelledByModel = "Provider";
+      booking.cancelledByModel = 'Provider';
       await booking.save();
 
       // TODO: Send notification to user
       await notificationService.notifyUser(booking.userId, {
-        type: "booking_cancelled",
-        title: "❌ Booking Cancelled",
+        type: 'booking_cancelled',
+        title: '❌ Booking Cancelled',
         message: `The provider has cancelled the booking. Reason: ${reason}`,
         bookingId: booking._id,
       });
 
       return res.status(200).json({
         success: true,
-        message: "Booking cancelled successfully",
+        message: 'Booking cancelled successfully',
       });
     } catch (error) {
-      console.error("Decline booking error:", error);
+      console.error('Decline booking error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error declining booking",
+        message: 'Error declining booking',
         error: error.message,
       });
     }
@@ -2198,30 +2343,39 @@ class ProviderController {
       const { reason } = req.body;
       const booking = await Booking.findOne({
         _id: bookingId,
-        status: { $in: ["awaiting_provider_acceptance", "pending_providers"] },
+        status: { $in: ['awaiting_provider_acceptance', 'pending_providers'] },
         $or: [{ providerId }, { notifiedProviders: providerId }],
       });
       if (!booking) {
-        return res.status(404).json({ success: false, message: "Booking not found or cannot be declined" });
+        return res.status(404).json({
+          success: false,
+          message: 'Booking not found or cannot be declined',
+        });
       }
 
-      if (String(booking.providerId || "") === String(providerId)) {
+      if (String(booking.providerId || '') === String(providerId)) {
         booking.providerId = undefined;
       }
-      booking.providerResponse = "declined";
+      booking.providerResponse = 'declined';
       await booking.save();
       await notificationService.notifyUser(booking.userId, {
-        type: "booking_declined",
-        title: "Provider Declined Booking",
+        type: 'booking_declined',
+        title: 'Provider Declined Booking',
         message: reason?.trim()
           ? `A provider declined your booking: ${reason.trim()}`
-          : "A provider declined your booking. We’ll continue looking for an available provider.",
+          : 'A provider declined your booking. We’ll continue looking for an available provider.',
         bookingId: booking._id,
       });
-      return res.status(200).json({ success: true, message: "Booking declined", data: booking });
+      return res
+        .status(200)
+        .json({ success: true, message: 'Booking declined', data: booking });
     } catch (error) {
-      console.error("Decline booking error:", error);
-      return res.status(500).json({ success: false, message: "Failed to decline booking", error: error.message });
+      console.error('Decline booking error:', error);
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to decline booking',
+        error: error.message,
+      });
     }
   }
 
@@ -2234,31 +2388,31 @@ class ProviderController {
       if (!offerAmount || offerAmount <= 0) {
         return res.status(400).json({
           success: false,
-          message: "Valid offer amount is required",
+          message: 'Valid offer amount is required',
         });
       }
 
       const booking = await Booking.findOne({
         _id: bookingId,
         providerId,
-        status: "pending_providers",
+        status: 'pending_providers',
       });
 
       if (!booking) {
         return res.status(404).json({
           success: false,
-          message: "Booking not found",
+          message: 'Booking not found',
         });
       }
 
       booking.providerOffer = offerAmount;
-      booking.providerResponse = "counter_offer";
+      booking.providerResponse = 'counter_offer';
       await booking.save();
 
       // TODO: Send notification to user about counter offer
       await notificationService.notifyUser(booking.userId._id, {
-        type: "counter_offer",
-        title: " Provider Sends A Counter Offer",
+        type: 'counter_offer',
+        title: ' Provider Sends A Counter Offer',
         message: `A provider has sent a counter of ${booking.providerOffer}`,
         bookingId: booking._id,
         providerId,
@@ -2266,17 +2420,17 @@ class ProviderController {
 
       return res.status(200).json({
         success: true,
-        message: "Counter offer sent successfully",
+        message: 'Counter offer sent successfully',
         data: {
           originalBudget: booking.budget,
           counterOffer: offerAmount,
         },
       });
     } catch (error) {
-      console.error("Counter offer error:", error);
+      console.error('Counter offer error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error sending counter offer",
+        message: 'Error sending counter offer',
         error: error.message,
       });
     }
@@ -2289,55 +2443,58 @@ class ProviderController {
 
       const booking = await Booking.findOne({
         _id: bookingId,
-        $or: [
-          { providerId },
-          { "assignedStaff.provider": providerId },
-        ],
-      }).populate("userId", "fullName");
+        $or: [{ providerId }, { 'assignedStaff.provider': providerId }],
+      }).populate('userId', 'fullName');
 
       if (!booking) {
         return res.status(404).json({
           success: false,
-          message: "Booking not found",
+          message: 'Booking not found',
         });
       }
 
-      if (booking.status !== "paid_escrow" && booking.status !== "paid_escrow_scheduled") {
+      if (
+        booking.status !== 'paid_escrow' &&
+        booking.status !== 'paid_escrow_scheduled'
+      ) {
         return res.status(400).json({
           success: false,
-          message: "Payment must be completed before starting job",
+          message: 'Payment must be completed before starting job',
         });
       }
 
-      booking.status = "in_progress";
+      booking.status = 'in_progress';
       if (booking.businessId) {
-        booking.businessStatus = "in_progress";
+        booking.businessStatus = 'in_progress';
       }
       await booking.save();
 
-      const assignedProvider = await Provider.findById(providerId).select(
-        "fullName",
-      );
+      const assignedProvider =
+        await Provider.findById(providerId).select('fullName');
       const isTransport =
-        String(booking.serviceType || "").trim().toLowerCase() === "transport";
+        String(booking.serviceType || '')
+          .trim()
+          .toLowerCase() === 'transport';
       const customerId = booking.userId?._id || booking.userId;
-      const customerName = booking.userId?.fullName || "the customer";
+      const customerName = booking.userId?.fullName || 'the customer';
 
       await notificationService.notifyUser(customerId, {
-        type: "job_started",
-        title: isTransport ? "Enroute to Pickup Location" : "Your Service Has Started",
+        type: 'job_started',
+        title: isTransport
+          ? 'Enroute to Pickup Location'
+          : 'Your Service Has Started',
         message: isTransport
-          ? `${assignedProvider?.fullName || "The rider"} is on their way to you!`
-          : `${assignedProvider?.fullName || "Your provider"} has started your ${booking.subCategory?.replace(/_/g, " ") || "service"} service.`,
+          ? `${assignedProvider?.fullName || 'The rider'} is on their way to you!`
+          : `${assignedProvider?.fullName || 'Your provider'} has started your ${booking.subCategory?.replace(/_/g, ' ') || 'service'} service.`,
         bookingId: booking._id,
         providerId,
       });
 
       if (booking.businessId) {
         await notificationService.notifyBusiness(booking.businessId, {
-          type: "booking_status_updated",
-          title: "Staff Started a Booking",
-          message: `Staff ${assignedProvider?.fullName || "member"} started the ${booking.subCategory?.replace(/_/g, " ") || "service"} service for customer ${customerName}. Booking ID: ${booking._id}.`,
+          type: 'booking_status_updated',
+          title: 'Staff Started a Booking',
+          message: `Staff ${assignedProvider?.fullName || 'member'} started the ${booking.subCategory?.replace(/_/g, ' ') || 'service'} service for customer ${customerName}. Booking ID: ${booking._id}.`,
           bookingId: booking._id,
           providerId,
         });
@@ -2345,14 +2502,14 @@ class ProviderController {
 
       return res.status(200).json({
         success: true,
-        message: "Job started successfully",
+        message: 'Job started successfully',
         data: booking,
       });
     } catch (error) {
-      console.error("Start job error:", error);
+      console.error('Start job error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error starting job",
+        message: 'Error starting job',
         error: error.message,
       });
     }
@@ -2372,30 +2529,30 @@ class ProviderController {
       if (!booking) {
         return res.status(404).json({
           success: false,
-          message: "Booking not found",
+          message: 'Booking not found',
         });
       }
 
       const allowedStatuses = [
-        "arrived_at_pickup",
-        "enroute_to_dropoff",
-        "arrived_at_dropoff",
+        'arrived_at_pickup',
+        'enroute_to_dropoff',
+        'arrived_at_dropoff',
       ];
 
       if (!allowedStatuses.includes(status)) {
         return res.status(400).json({
           success: false,
           message:
-            "Invalid status. Allowed values: arrived_at_pickup, enroute_to_dropoff, arrived_at_dropoff",
+            'Invalid status. Allowed values: arrived_at_pickup, enroute_to_dropoff, arrived_at_dropoff',
         });
       }
 
       const updatableCurrentStatuses = [
-        "paid_escrow",
-        "paid_escrow_scheduled",
-        "in_progress",
-        "arrived_at_pickup",
-        "enroute_to_dropoff",
+        'paid_escrow',
+        'paid_escrow_scheduled',
+        'in_progress',
+        'arrived_at_pickup',
+        'enroute_to_dropoff',
       ];
 
       if (!updatableCurrentStatuses.includes(booking.status)) {
@@ -2409,23 +2566,23 @@ class ProviderController {
       await booking.save();
 
       await notificationService.notifyUser(booking.userId, {
-        type: "booking_status_updated",
-        title: "Booking Status Updated",
-        message: `Your booking status is now ${status.replace(/_/g, " ")}`,
+        type: 'booking_status_updated',
+        title: 'Booking Status Updated',
+        message: `Your booking status is now ${status.replace(/_/g, ' ')}`,
         bookingId: booking._id,
         providerId,
       });
 
       return res.status(200).json({
         success: true,
-        message: "Booking status updated successfully",
+        message: 'Booking status updated successfully',
         data: booking,
       });
     } catch (error) {
-      console.error("Update booking status error:", error);
+      console.error('Update booking status error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error updating booking status",
+        message: 'Error updating booking status',
         error: error.message,
       });
     }
@@ -2439,38 +2596,38 @@ class ProviderController {
 
       if (
         (pictures !== undefined &&
-          (!Array.isArray(pictures) || pictures.some((url) => typeof url !== "string"))) ||
+          (!Array.isArray(pictures) ||
+            pictures.some((url) => typeof url !== 'string'))) ||
         (videos !== undefined &&
-          (!Array.isArray(videos) || videos.some((url) => typeof url !== "string"))) ||
+          (!Array.isArray(videos) ||
+            videos.some((url) => typeof url !== 'string'))) ||
         (jobCompletedNotes !== undefined &&
           (!Array.isArray(jobCompletedNotes) ||
-            jobCompletedNotes.some((note) => typeof note !== "string")))
+            jobCompletedNotes.some((note) => typeof note !== 'string')))
       ) {
         return res.status(400).json({
           success: false,
-          message: "pictures, videos, and jobCompletedNotes must be arrays of strings",
+          message:
+            'pictures, videos, and jobCompletedNotes must be arrays of strings',
         });
       }
 
       const booking = await Booking.findOne({
         _id: bookingId,
-        $or: [
-          { providerId },
-          { "assignedStaff.provider": providerId },
-        ],
-        status: { $in: ["arrived_at_dropoff", "in_progress"] },
-      }).populate("userId", "fullName");
+        $or: [{ providerId }, { 'assignedStaff.provider': providerId }],
+        status: { $in: ['arrived_at_dropoff', 'in_progress'] },
+      }).populate('userId', 'fullName');
 
       if (!booking) {
         return res.status(404).json({
           success: false,
-          message: "Booking not found or not in progress",
+          message: 'Booking not found or not in progress',
         });
       }
 
-      booking.status = "completed";
+      booking.status = 'completed';
       if (booking.businessId) {
-        booking.businessStatus = "completed";
+        booking.businessStatus = 'completed';
       }
       booking.completedAt = new Date();
       if (pictures !== undefined || videos !== undefined) {
@@ -2489,10 +2646,10 @@ class ProviderController {
           {
             business: booking.businessId,
             provider: providerId,
-            status: "ACTIVE",
-            "onDuty.active": true,
+            status: 'ACTIVE',
+            'onDuty.active': true,
           },
-          { $set: { workStatus: "available" } },
+          { $set: { workStatus: 'available' } },
         );
       }
 
@@ -2501,13 +2658,13 @@ class ProviderController {
         $inc: { completedJobs: 1 },
       });
 
-      const provider = await Provider.findById(providerId).select("fullName");
+      const provider = await Provider.findById(providerId).select('fullName');
       const customerId = booking.userId?._id || booking.userId;
-      const customerName = booking.userId?.fullName || "the customer";
+      const customerName = booking.userId?.fullName || 'the customer';
 
       await notificationService.notifyUser(customerId, {
-        type: "booking_completed",
-        title: "✅ Service Completed",
+        type: 'booking_completed',
+        title: '✅ Service Completed',
         message:
           "Your service has been completed. You have 12 hours to confirm or dispute it, just let us know if anything isn't right. After that, we'll auto-approve and release their payment. Thanks for being with us!",
         bookingId: booking._id,
@@ -2516,23 +2673,23 @@ class ProviderController {
 
       if (booking.businessId) {
         await notificationService.notifyBusiness(booking.businessId, {
-          type: "booking_status_updated",
-          title: "Staff Completed a Booking",
-          message: `Staff ${provider?.fullName || "A staff member"} completed the ${booking.subCategory?.replace(/_/g, " ") || "service"} service for customer ${customerName}. Booking ID: ${booking._id}.`,
+          type: 'booking_status_updated',
+          title: 'Staff Completed a Booking',
+          message: `Staff ${provider?.fullName || 'A staff member'} completed the ${booking.subCategory?.replace(/_/g, ' ') || 'service'} service for customer ${customerName}. Booking ID: ${booking._id}.`,
           bookingId: booking._id,
           providerId,
         });
       }
       return res.status(200).json({
         success: true,
-        message: "Job marked as complete. Awaiting user confirmation.",
+        message: 'Job marked as complete. Awaiting user confirmation.',
         data: booking,
       });
     } catch (error) {
-      console.error("Mark complete error:", error);
+      console.error('Mark complete error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error marking job as complete",
+        message: 'Error marking job as complete',
         error: error.message,
       });
     }
@@ -2552,7 +2709,7 @@ class ProviderController {
       ) {
         return res.status(400).json({
           success: false,
-          message: "Rating score must be between 1 and 5",
+          message: 'Rating score must be between 1 and 5',
         });
       }
 
@@ -2560,34 +2717,34 @@ class ProviderController {
         _id: bookingId,
         providerId,
         status: {
-          $in: ["completed", "user_accepted_completion", "funds_released"],
+          $in: ['completed', 'user_accepted_completion', 'funds_released'],
         },
-      }).populate("userId", "fullName profilePicture");
+      }).populate('userId', 'fullName profilePicture');
 
       if (!booking) {
         return res.status(404).json({
           success: false,
-          message: "Completed booking not found for this provider",
+          message: 'Completed booking not found for this provider',
         });
       }
 
       if (booking.providerRating?.score !== undefined) {
         return res.status(409).json({
           success: false,
-          message: "User has already been rated for this booking",
+          message: 'User has already been rated for this booking',
         });
       }
 
       const userId = booking.userId?._id || booking.userId;
       const [provider, user] = await Promise.all([
-        Provider.findById(providerId).select("fullName profilePicture"),
-        Buyer.findById(userId).select("rating reviews"),
+        Provider.findById(providerId).select('fullName profilePicture'),
+        Buyer.findById(userId).select('rating reviews'),
       ]);
 
       if (!user) {
         return res.status(404).json({
           success: false,
-          message: "User not found",
+          message: 'User not found',
         });
       }
 
@@ -2617,14 +2774,14 @@ class ProviderController {
 
       return res.status(201).json({
         success: true,
-        message: "User rated successfully",
+        message: 'User rated successfully',
         data: booking.providerRating,
       });
     } catch (error) {
-      console.error("Rate user error:", error);
+      console.error('Rate user error:', error);
       return res.status(500).json({
         success: false,
-        message: "Failed to rate user",
+        message: 'Failed to rate user',
         error: error.message,
       });
     }
@@ -2637,7 +2794,7 @@ class ProviderController {
 
       const query = {
         providerId,
-        status: "completed",
+        status: 'completed',
       };
 
       if (startDate && endDate) {
@@ -2652,13 +2809,13 @@ class ProviderController {
         {
           $group: {
             _id: null,
-            totalEarnings: { $sum: "$agreedPrice" },
-            platformFees: { $sum: "$serviceFee" },
+            totalEarnings: { $sum: '$agreedPrice' },
+            platformFees: { $sum: '$serviceFee' },
             netEarnings: {
               $sum: {
                 $subtract: [
-                  "$agreedPrice",
-                  { $multiply: ["$agreedPrice", 0.1] },
+                  '$agreedPrice',
+                  { $multiply: ['$agreedPrice', 0.1] },
                 ],
               },
             },
@@ -2679,10 +2836,10 @@ class ProviderController {
         data: result,
       });
     } catch (error) {
-      console.error("Get earnings error:", error);
+      console.error('Get earnings error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error fetching earnings",
+        message: 'Error fetching earnings',
         error: error.message,
       });
     }
@@ -2696,7 +2853,7 @@ class ProviderController {
       if (!accountNumber || !bankCode) {
         return res.status(400).json({
           success: false,
-          message: "Account number and bank code are required",
+          message: 'Account number and bank code are required',
         });
       }
 
@@ -2706,13 +2863,13 @@ class ProviderController {
         bankCode,
       });
 
-      console.log("Account verification response:", accountDetails);
+      console.log('Account verification response:', accountDetails);
 
       // If only verifying, return the details without saving
       if (verifyOnly) {
         return res.status(200).json({
           success: true,
-          message: "Account verified",
+          message: 'Account verified',
           data: {
             accountName: accountDetails.accountName,
             accountNumber: accountDetails.accountNumber,
@@ -2724,7 +2881,7 @@ class ProviderController {
       // Get bank name from the banks list
       const banks = await paymentService.getBanks();
       const selectedBank = banks.find((bank) => bank.code === bankCode);
-      const bankName = selectedBank ? selectedBank.name : "";
+      const bankName = selectedBank ? selectedBank.name : '';
 
       // Save the bank details
       const provider = await Provider.findByIdAndUpdate(
@@ -2741,13 +2898,13 @@ class ProviderController {
       if (!provider) {
         return res.status(404).json({
           success: false,
-          message: "Provider not found",
+          message: 'Provider not found',
         });
       }
 
       return res.status(200).json({
         success: true,
-        message: "Bank account added successfully",
+        message: 'Bank account added successfully',
         data: {
           accountNumber: provider.accountNumber,
           accountName: provider.accountName,
@@ -2757,11 +2914,11 @@ class ProviderController {
         verificationDetails: accountDetails, // Include full verification response
       });
     } catch (error) {
-      console.error("Add bank account error:", error);
-      console.error("Error details:", error.response?.data || error.message);
+      console.error('Add bank account error:', error);
+      console.error('Error details:', error.response?.data || error.message);
       return res.status(500).json({
         success: false,
-        message: error.message || "Error adding bank account",
+        message: error.message || 'Error adding bank account',
         error: error.message,
       });
     }
@@ -2774,7 +2931,7 @@ class ProviderController {
       if (!accountNumber || !bankCode) {
         return res.status(400).json({
           success: false,
-          message: "Account number and bank code are required",
+          message: 'Account number and bank code are required',
         });
       }
 
@@ -2788,10 +2945,10 @@ class ProviderController {
         data: accountDetails,
       });
     } catch (error) {
-      console.error("Verify account error:", error);
+      console.error('Verify account error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error verifying bank account",
+        message: 'Error verifying bank account',
         error: error.message,
       });
     }
@@ -2803,13 +2960,13 @@ class ProviderController {
       const { page = 1, limit = 10 } = req.query;
 
       const provider = await Provider.findById(providerId)
-        .select("reviews rating")
+        .select('reviews rating')
         .lean();
 
       if (!provider) {
         return res.status(404).json({
           success: false,
-          message: "Provider not found",
+          message: 'Provider not found',
         });
       }
 
@@ -2832,10 +2989,10 @@ class ProviderController {
         total: count,
       });
     } catch (error) {
-      console.error("Get reviews error:", error);
+      console.error('Get reviews error:', error);
       return res.status(500).json({
         success: false,
-        message: "Error fetching reviews",
+        message: 'Error fetching reviews',
         error: error.message,
       });
     }
