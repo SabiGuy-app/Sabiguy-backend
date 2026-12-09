@@ -95,6 +95,7 @@ const appleSignUp = async (req, res) => {
       getClientPlatform(req),
       nonce,
       fullName,
+      true,
     );
     return res
       .status(result.newUser ? 201 : 200)
@@ -115,6 +116,8 @@ const appleLogin = async (req, res) => {
       token,
       getClientPlatform(req),
       nonce,
+      undefined,
+      false,
     );
     return res.status(200).json({ success: true, ...result });
   } catch (err) {
