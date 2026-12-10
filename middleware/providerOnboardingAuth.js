@@ -6,6 +6,7 @@ const TOKEN_USE = "provider-onboarding";
 const AUDIENCE = "provider-onboarding";
 const TOKEN_TTL = "30m";
 const SCOPES = [
+  "provider:profile-details",
   "provider:profile-info",
   "provider:job-service",
   "provider:service-details",
@@ -25,6 +26,7 @@ const FILE_UPLOAD_CATEGORIES = new Set([
   "other_files",
 ]);
 const ROUTE_SCOPES = {
+  "PATCH:/profile-details": "provider:profile-details",
   "POST:/": "provider:profile-info",
   "POST:/job-service": "provider:job-service",
   "POST:/service-details": "provider:service-details",
