@@ -379,13 +379,7 @@ async function reverifyNin(req, res) {
       return res.status(200).json({
         success: true,
         message: "NIN is already verified",
-        data: { ninVerified: true, ninVerifiedAt: verificationTime },
-      });
-    }
-    if (account.ninReverificationLocked || account.ninReverificationAttempts >= 2) {
-      return res.status(423).json({
-        success: false,
-        message: "NIN reverification limit reached. Please contact customer support.",
+        data: { ninVerified: true, ninVerifiedAt: account.ninVerifiedAt },
       });
     }
     const details = account.ninDetails?.[account.ninDetails.length - 1];
