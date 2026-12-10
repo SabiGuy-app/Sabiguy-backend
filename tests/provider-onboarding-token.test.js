@@ -65,14 +65,42 @@ test("onboarding token is limited to the configured provider onboarding routes",
     await providerOnboardingAuth(
       onboardingRequest({
         headers: { authorization: `Bearer ${token}` },
-        method: "PATCH",
-        path: "/profile-details",
+        method: "PUT",
+        path: "/bank-info",
       }),
       deniedResponse,
-      () => assert.fail("profile-details must not accept onboarding tokens"),
+      () => assert.fail("onboarding token must not access bank details"),
     );
 
     assert.equal(deniedResponse.statusCode, 403);
+  } finally {
+    Provider.findById = originalFindById;
+    if (originalSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = originalSecret;
+  }
+});
+
+test("onboarding token can access provider profile details", async () => {
+  const originalSecret = process.env.JWT_SECRET;
+  const originalFindById = Provider.findById;
+  process.env.JWT_SECRET = "test-provider-onboarding-secret";
+  Provider.findById = async () => provider;
+
+  try {
+    const token = createProviderOnboardingToken(provider);
+    const request = onboardingRequest({
+      headers: { authorization: `Bearer ${token}` },
+      method: "PATCH",
+      path: "/profile-details",
+    });
+    let nextCalled = false;
+
+    await providerOnboardingAuth(request, createResponse(), () => {
+      nextCalled = true;
+    });
+
+    assert.equal(nextCalled, true);
+    assert.equal(request.user.id, provider._id);
   } finally {
     Provider.findById = originalFindById;
     if (originalSecret === undefined) delete process.env.JWT_SECRET;

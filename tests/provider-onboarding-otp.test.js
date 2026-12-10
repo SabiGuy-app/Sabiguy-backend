@@ -62,7 +62,7 @@ test("provider email OTP verification returns a scoped onboarding token", async 
     assert.equal(claims.tokenUse, "provider-onboarding");
     assert.equal(claims.role, "provider");
     assert.ok(claims.scope.includes("provider:job-service"));
-    assert.ok(!claims.scope.includes("provider:profile-details"));
+    assert.ok(claims.scope.includes("provider:profile-details"));
   } finally {
     require("../models/ServiceUser").findOne = originalBuyerFindOne;
     Provider.findOne = originalProviderFindOne;

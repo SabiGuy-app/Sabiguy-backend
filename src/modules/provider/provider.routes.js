@@ -189,7 +189,7 @@ router.post(
  * /api/v1/provider/profile-details:
  *   patch:
  *     summary: Update provider personal profile details
- *     description: Partially updates provider profile details. KYC verification state is managed by the server; changing identity verification details invalidates existing verification.
+ *     description: Partially updates provider profile details. Accepts a normal provider access token or the limited onboarding token. KYC verification state is managed by the server; changing identity verification details invalidates existing verification.
  *     tags: [Provider]
  *     security:
  *       - bearerAuth: []
@@ -258,7 +258,7 @@ router.post(
 router.patch(
   '/profile-details',
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   onlyRole('provider'),
   ProviderController.updateProfileDetails,
 );

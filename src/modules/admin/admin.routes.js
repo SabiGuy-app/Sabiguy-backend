@@ -164,7 +164,7 @@ router.post("/invitations", adminAuthLimiter, authMiddleware, onlyRole("admin"),
  *                       format: email
  *               template:
  *                 type: string
- *                 enum: [NinVerificationMail, CompleteKycMail]
+ *                 enum: [NinVerificationMail, CompleteKycMail, AddServicesAndProductsMail]
  *               firstName:
  *                 type: string
  *                 example: Ada

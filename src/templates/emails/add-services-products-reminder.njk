@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Add your services and pricing on SabiGuy</title>
+</head>
+<body style="margin:0; padding:0; background:#f4f7f4; font-family:Arial,Helvetica,sans-serif; color:#1a1a1a;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:32px 12px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;">
+        <tr>
+          <td align="center" style="background:linear-gradient(150deg, #1a6b35 0%, #1d7a3c 55%, #155f2d 100%); border-radius:16px 16px 0 0; padding:36px 36px 30px;">
+            {% if logoUrl %}
+            <img src="{{ logoUrl }}" alt="{{ brandName }}" style="max-height:52px; width:auto; display:block; margin:0 auto 20px;" />
+            {% else %}
+            <div style="font-weight:700; font-size:26px; letter-spacing:1px; color:#ffffff; margin-bottom:20px;">{{ brandName }}</div>
+            {% endif %}
+            <div style="display:inline-block; background:rgba(244,121,32,0.2); border:1px solid rgba(244,121,32,0.45); border-radius:20px; padding:5px 16px; font-size:12px; letter-spacing:2px; text-transform:uppercase; color:#f9c48a; margin-bottom:20px;">Finish Setting Up</div>
+            <h1 style="margin:0 0 10px; font-size:27px; line-height:1.3; color:#ffffff; font-weight:700;">Show customers what you offer</h1>
+            <p style="margin:0; font-size:15px; color:#c8e6c9; line-height:1.65;">Add your services, pricing, and products to your SabiGuy profile.</p>
+          </td>
+        </tr>
+        <tr><td style="background:#f47920; height:4px; font-size:0; line-height:0;">&nbsp;</td></tr>
+        <tr>
+          <td style="background:#ffffff; padding:36px 36px 28px;">
+            <p style="margin:0 0 16px; font-size:15.5px; line-height:1.8; color:#374151;">Hi <strong style="color:#1a6b35;">{{ firstName | default('there', true) }}</strong>,</p>
+            <p style="margin:0 0 16px; font-size:15.5px; line-height:1.8; color:#374151;">This is Queen from SabiGuy! &#128075;</p>
+            <p style="margin:0 0 20px; font-size:15.5px; line-height:1.8; color:#374151;">You’re almost ready to help customers find you on SabiGuy. Take a moment to complete your profile by adding the services you offer and their prices.</p>
+            <div style="background:#f7fdf8; border:1px solid #d1fae5; border-left:4px solid #1a6b35; border-radius:12px; padding:18px 20px; margin-bottom:24px;">
+              <p style="margin:0 0 10px; font-size:14px; line-height:1.8; color:#1a6b35; font-weight:700;">To get started:</p>
+              <ul style="margin:0; padding-left:20px; color:#374151; font-size:14px; line-height:1.9;">
+                <li>Add the services you provide.</li>
+                <li>Set clear prices for your services.</li>
+                <li>If applicable, add your products and their prices too.</li>
+              </ul>
+            </div>
+            <p style="margin:0 0 20px; font-size:15.5px; line-height:1.8; color:#374151;">Log in to the SabiGuy app to update your profile. Adding your services and prices helps customers understand what you offer and how to get started.</p>
+            <p style="margin:0 0 20px; font-size:15.5px; line-height:1.8; color:#374151;">We’re excited to have you with us and look forward to seeing your business grow on SabiGuy.</p>
+            <p style="margin:0; font-size:15px; line-height:1.8; color:#374151;">Warm regards,<br /><strong style="color:#1a6b35;">Queen</strong><br />SabiGuy Team</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#1a6b35; border-radius:0 0 16px 16px; padding:24px 36px; text-align:center;">
+            {% if logoUrl %}<img src="{{ logoUrl }}" alt="{{ brandName }}" style="max-height:32px; width:auto; display:block; margin:0 auto 12px; opacity:0.85;" />{% else %}<div style="font-weight:700; font-size:16px; color:#ffffff; margin-bottom:10px; letter-spacing:1px;">{{ brandName }}</div>{% endif %}
+            <p style="margin:0 0 6px; font-size:13px; color:#bbf7d0; line-height:1.8;">Have questions? Reach us at <a href="mailto:support@sabiguy.com" style="color:#f9c48a; text-decoration:none; font-weight:600;">support@sabiguy.com</a></p>
+            <p style="margin:10px 0 0; font-size:11px; color:#6ee7a0; letter-spacing:0.3px;">&copy; {{ year }} SabiGuy. All rights reserved.</p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>
