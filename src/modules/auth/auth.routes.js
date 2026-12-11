@@ -119,7 +119,7 @@ router.post("/buyer", registerBuyer);
  *                 example: "12345678"
  *     responses:
  *       201:
- *         description: Provider registered successfully
+ *         description: Provider registered and OTP sent by email. No access token is issued until OTP verification.
  *       400:
  *         description: Invalid request
  */
@@ -130,6 +130,7 @@ router.post("/provider", registerProvider);
  * /api/v1/auth/email:
  *   post:
  *     summary: Verify user email after registration
+ *     description: Successful provider email OTP verification returns a 30-minute token limited to provider onboarding endpoints.
  *     tags: [Auth]
  *     security: []
  *     requestBody:
@@ -146,6 +147,25 @@ router.post("/provider", registerProvider);
  *     responses:
  *       200:
  *         description: Email verified successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 message:
+ *                   type: string
+ *                 onboardingToken:
+ *                   type: string
+ *                   description: Provider-only token for onboarding endpoints; omitted for other account types.
+ *                 token:
+ *                   type: string
+ *                   description: Backward-compatible alias for onboardingToken.
+ *                 tokenType:
+ *                   type: string
+ *                   example: Bearer
+ *                 expiresIn:
+ *                   type: string
+ *                   example: 30m
  *       400:
  *         description: Invalid or expired token
  */

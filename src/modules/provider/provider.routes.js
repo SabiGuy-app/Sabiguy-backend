@@ -1,24 +1,28 @@
-const express = require("express");
+const express = require('express');
 const router = express.Router();
-const authMiddleware = require("../../../middleware/authMiddleware");
-const onlyRole = require("../../../middleware/roleMiddleware");
-const ProviderController = require("./provider.controller");
-const rateLimit = require("express-rate-limit");
+const authMiddleware = require('../../../middleware/authMiddleware');
+const onlyRole = require('../../../middleware/roleMiddleware');
+const {
+  providerOnboardingAuth,
+} = require('../../../middleware/providerOnboardingAuth');
+const ProviderController = require('./provider.controller');
+const { readLimiter } = require('../../../middleware/rateLimiter');
+const rateLimit = require('express-rate-limit');
 
 const kycLevelLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
-  standardHeaders: "draft-7",
+  standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: { message: "Too many requests, please try again later." },
+  message: { message: 'Too many requests, please try again later.' },
 });
 
 const providerUpdateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 30,
-  standardHeaders: "draft-7",
+  standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: { message: "Too many requests, please try again later." },
+  message: { message: 'Too many requests, please try again later.' },
 });
 
 /**
@@ -27,6 +31,81 @@ const providerUpdateLimiter = rateLimit({
  *   name: Provider
  *   description: Endpoints for provider profile, onboarding, jobs, bookings, and payouts
  */
+
+/**
+ * @swagger
+ * /api/v1/provider/nearby:
+ *   post:
+ *     summary: Find nearby providers
+ *     description: >-
+ *       Public lookup for active, non-deleted individual providers that have a
+ *       saved location. Providers are discoverable even when they are not
+ *       currently available or online. Results are ordered nearest first and
+ *       limited to a 50 km straight-line radius. Exact coordinates are not
+ *       returned. Businesses are not included.
+ *     tags: [Provider]
+ *     security: []
+ *     parameters:
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, minimum: 1, default: 1 }
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [latitude, longitude]
+ *             properties:
+ *               latitude: { type: number, minimum: -90, maximum: 90, example: 6.5244 }
+ *               longitude: { type: number, minimum: -180, maximum: 180, example: 3.3792 }
+ *     responses:
+ *       200:
+ *         description: Nearby providers with distance in kilometers and pagination metadata
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [success, count, data, pagination, radiusKm]
+ *               properties:
+ *                 success: { type: boolean, example: true }
+ *                 count: { type: integer, example: 2 }
+ *                 radiusKm: { type: number, example: 50 }
+ *                 data:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     required: [id, accountType, distanceKm]
+ *                     properties:
+ *                       id: { type: string }
+ *                       accountType: { type: string, enum: [provider] }
+ *                       providerAccountType: { type: string, nullable: true }
+ *                       fullName: { type: string, nullable: true }
+ *                       BusinessName: { type: string, nullable: true }
+ *                       profilePicture: { type: string, nullable: true }
+ *                       rating: { type: object }
+ *                       services: { type: array, items: { type: object } }
+ *                       jobs: { type: array, items: { type: object } }
+ *                       distanceKm: { type: number, example: 2.45 }
+ *                 pagination:
+ *                   type: object
+ *                   required: [page, limit, total, totalPages]
+ *                   properties:
+ *                     page: { type: integer, example: 1 }
+ *                     limit: { type: integer, example: 20 }
+ *                     total: { type: integer, example: 2 }
+ *                     totalPages: { type: integer, example: 1 }
+ *       400:
+ *         description: Invalid latitude or longitude
+ *       429:
+ *         description: Request rate limit exceeded
+ *       500:
+ *         description: Nearby provider lookup failed
+ */
+router.post('/nearby', readLimiter, ProviderController.getNearbyProviders);
 
 /**
  * @swagger
@@ -56,13 +135,14 @@ const providerUpdateLimiter = rateLimit({
  *       500:
  *         description: Server error
  */
-router.post("/account-type", authMiddleware, ProviderController.AccountType);
+router.post('/account-type', authMiddleware, ProviderController.AccountType);
 
 /**
  * @swagger
  * /api/v1/provider:
  *   post:
  *     summary: Update provider personal profile information
+ *     description: Accepts a normal provider access token or the limited onboarding token.
  *     tags: [Provider]
  *     security:
  *       - bearerAuth: []
@@ -97,14 +177,19 @@ router.post("/account-type", authMiddleware, ProviderController.AccountType);
  *       500:
  *         description: Server error
  */
-router.post("/", authMiddleware, ProviderController.ProfileInfo);
+router.post(
+  '/',
+  providerUpdateLimiter,
+  providerOnboardingAuth,
+  ProviderController.ProfileInfo,
+);
 
 /**
  * @swagger
  * /api/v1/provider/profile-details:
  *   patch:
  *     summary: Update provider personal profile details
- *     description: Partially updates provider profile details. KYC verification state is managed by the server; changing identity verification details invalidates existing verification.
+ *     description: Partially updates provider profile details. Accepts a normal provider access token or the limited onboarding token. KYC verification state is managed by the server; changing identity verification details invalidates existing verification.
  *     tags: [Provider]
  *     security:
  *       - bearerAuth: []
@@ -171,10 +256,10 @@ router.post("/", authMiddleware, ProviderController.ProfileInfo);
  *         description: Server error
  */
 router.patch(
-  "/profile-details",
+  '/profile-details',
   providerUpdateLimiter,
-  authMiddleware,
-  onlyRole("provider"),
+  providerOnboardingAuth,
+  onlyRole('provider'),
   ProviderController.updateProfileDetails,
 );
 
@@ -214,7 +299,7 @@ router.patch(
  *       500:
  *         description: Server error
  */
-router.post("/business", authMiddleware, ProviderController.BusinessInfo);
+router.post('/business', authMiddleware, ProviderController.BusinessInfo);
 
 /**
  * @swagger
@@ -288,9 +373,9 @@ router.post("/business", authMiddleware, ProviderController.BusinessInfo);
  *         description: Server error
  */
 router.post(
-  "/job-service",
+  '/job-service',
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.JobAndService,
 );
 
@@ -386,9 +471,9 @@ router.post(
  *         description: Server error
  */
 router.post(
-  "/service-details",
+  '/service-details',
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.addServiceDetails,
 );
 
@@ -473,9 +558,9 @@ router.post(
  *         description: Provider not found
  */
 router.patch(
-  "/service-details",
+  '/service-details',
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.addServiceDetails,
 );
 
@@ -521,9 +606,9 @@ router.patch(
  *         description: Server error
  */
 router.put(
-  "/work-visuals",
+  '/work-visuals',
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.updateWorkVisuals,
 );
 
@@ -563,7 +648,7 @@ router.put(
  *       500:
  *         description: Server error
  */
-router.put("/bank-info", authMiddleware, ProviderController.BankInfo);
+router.put('/bank-info', authMiddleware, ProviderController.BankInfo);
 
 /**
  * @swagger
@@ -597,7 +682,7 @@ router.put("/bank-info", authMiddleware, ProviderController.BankInfo);
  *         description: Server error
  */
 router.put(
-  "/profile-pic",
+  '/profile-pic',
   providerUpdateLimiter,
   authMiddleware,
   ProviderController.editProfilePicture,
@@ -633,9 +718,9 @@ router.put(
  *         description: Server error
  */
 router.post(
-  "/facial-capture",
+  '/facial-capture',
   providerUpdateLimiter,
-  authMiddleware,
+  providerOnboardingAuth,
   ProviderController.addFacialCapture,
 );
 
@@ -644,10 +729,9 @@ router.post(
  * /api/v1/provider/kyc-level:
  *   post:
  *     summary: Get provider KYC level
- *     description: Returns the provider KYC status and a short-lived token when the email matches an existing provider.
+ *     description: Returns the provider KYC status and sends an email OTP when the provider is at KYC level 1 or 2. Verify the OTP through POST /api/v1/auth/email to receive the onboarding token.
  *     tags: [Provider]
- *     security:
- *       - bearerAuth: []
+ *     security: []
  *     requestBody:
  *       required: true
  *       content:
@@ -683,19 +767,21 @@ router.post(
  *                     kycVerified:
  *                       type: boolean
  *                       example: false
- *                     token:
- *                       type: string
- *                       example: "eyJhbGciOi..."
+ *                     otpSent:
+ *                       type: boolean
+ *                       description: True when an OTP was sent because the provider is at KYC level 1 or 2.
  *       404:
  *         description: Provider not found
  *       403:
  *         description: Email does not match authenticated user
+ *       429:
+ *         description: Please wait before requesting another OTP
  *       400:
  *         description: Email is required
  *       500:
  *         description: Server error
  */
-router.post("/kyc-level", kycLevelLimiter, ProviderController.getKycLevel);
+router.post('/kyc-level', kycLevelLimiter, ProviderController.getKycLevel);
 
 /**
  * @swagger
@@ -768,7 +854,7 @@ router.post("/kyc-level", kycLevelLimiter, ProviderController.getKycLevel);
  *         description: Server error
  */
 router.get(
-  "/dashboard/stats",
+  '/dashboard/stats',
   authMiddleware,
   ProviderController.getDashboardStats,
 );
@@ -812,7 +898,7 @@ router.get(
  *       500:
  *         description: Server error
  */
-router.put("/location", authMiddleware, ProviderController.updateLocation);
+router.put('/location', authMiddleware, ProviderController.updateLocation);
 
 /**
  * @swagger
@@ -863,7 +949,7 @@ router.put("/location", authMiddleware, ProviderController.updateLocation);
  *       500:
  *         description: Server error
  */
-router.get("/all", authMiddleware, ProviderController.getAllProviders);
+router.get('/all', authMiddleware, ProviderController.getAllProviders);
 
 /**
  * @swagger
@@ -970,7 +1056,7 @@ router.get("/all", authMiddleware, ProviderController.getAllProviders);
  *         description: Server error
  */
 router.put(
-  "/availability/toggle",
+  '/availability/toggle',
   authMiddleware,
   ProviderController.toggleAvailability,
 );
@@ -1027,7 +1113,7 @@ router.put(
  *       500:
  *         description: Server error
  */
-router.get("/bookings", authMiddleware, ProviderController.getBookings);
+router.get('/bookings', authMiddleware, ProviderController.getBookings);
 
 /**
  * @swagger
@@ -1063,7 +1149,7 @@ router.get("/bookings", authMiddleware, ProviderController.getBookings);
  *         description: Server error
  */
 router.get(
-  "/business-bookings",
+  '/business-bookings',
   authMiddleware,
   ProviderController.getAssignedBusinessBookings,
 );
@@ -1113,7 +1199,7 @@ router.get(
  *         description: Server error
  */
 router.get(
-  "/business-dashboard/stats",
+  '/business-dashboard/stats',
   authMiddleware,
   ProviderController.getBusinessStaffDashboardStats,
 );
@@ -1184,7 +1270,7 @@ router.get(
  *       500:
  *         description: Server error
  */
-router.patch("/:id/accept", authMiddleware, ProviderController.acceptBooking);
+router.patch('/:id/accept', authMiddleware, ProviderController.acceptBooking);
 /**
  * @swagger
  * /api/v1/provider/bookings/{bookingId}/cancel:
@@ -1221,9 +1307,9 @@ router.patch("/:id/accept", authMiddleware, ProviderController.acceptBooking);
  *         description: Server error
  */
 router.patch(
-  "/bookings/:bookingId/cancel",
+  '/bookings/:bookingId/cancel',
   authMiddleware,
-  onlyRole("provider"),
+  onlyRole('provider'),
   ProviderController.cancelBooking,
 );
 
@@ -1259,9 +1345,9 @@ router.patch(
  */
 
 router.patch(
-  "/bookings/:bookingId/decline",
+  '/bookings/:bookingId/decline',
   authMiddleware,
-  onlyRole("provider"),
+  onlyRole('provider'),
   ProviderController.declineBooking,
 );
 
@@ -1320,7 +1406,7 @@ router.patch(
  *         description: Server error
  */
 router.patch(
-  "/bookings/:bookingId/counter-offer",
+  '/bookings/:bookingId/counter-offer',
   authMiddleware,
   ProviderController.sendCounterOffer,
 );
@@ -1351,7 +1437,7 @@ router.patch(
  *         description: Server error
  */
 router.patch(
-  "/bookings/:bookingId/start",
+  '/bookings/:bookingId/start',
   authMiddleware,
   ProviderController.startJob,
 );
@@ -1389,7 +1475,7 @@ router.patch(
  *         description: Server error
  */
 router.patch(
-  "/bookings/:bookingId/status",
+  '/bookings/:bookingId/status',
   authMiddleware,
   ProviderController.updateBookingStatus,
 );
@@ -1440,7 +1526,7 @@ router.patch(
  *         description: Server error
  */
 router.patch(
-  "/bookings/:bookingId/complete",
+  '/bookings/:bookingId/complete',
   authMiddleware,
   ProviderController.markJobComplete,
 );
@@ -1487,7 +1573,7 @@ router.patch(
  *         description: User has already been rated for this booking
  */
 router.post(
-  "/bookings/:bookingId/rate-user",
+  '/bookings/:bookingId/rate-user',
   authMiddleware,
   ProviderController.rateUser,
 );
@@ -1542,7 +1628,7 @@ router.post(
  *       500:
  *         description: Server error
  */
-router.get("/earnings", authMiddleware, ProviderController.getEarnings);
+router.get('/earnings', authMiddleware, ProviderController.getEarnings);
 
 /**
  * @swagger
@@ -1605,7 +1691,7 @@ router.get("/earnings", authMiddleware, ProviderController.getEarnings);
  *       500:
  *         description: Server error
  */
-router.post("/bank-account", authMiddleware, ProviderController.addBankAccount);
+router.post('/bank-account', authMiddleware, ProviderController.addBankAccount);
 
 /**
  * @swagger
@@ -1658,7 +1744,7 @@ router.post("/bank-account", authMiddleware, ProviderController.addBankAccount);
  *         description: Server error
  */
 router.post(
-  "/bank-account/verify",
+  '/bank-account/verify',
   authMiddleware,
   ProviderController.verifyBankAccount,
 );
@@ -1730,8 +1816,8 @@ router.post(
  *       500:
  *         description: Server error
  */
-router.get("/reviews", authMiddleware, ProviderController.getReviews);
+router.get('/reviews', authMiddleware, ProviderController.getReviews);
 
-router.get("/:id", authMiddleware, ProviderController.getProviderById);
+router.get('/:id', authMiddleware, ProviderController.getProviderById);
 
 module.exports = router;

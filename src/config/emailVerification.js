@@ -494,6 +494,10 @@ const ADMIN_CAMPAIGN_EMAILS = Object.freeze({
     subject: 'Complete your SabiGuy onboarding',
     template: 'complete-kyc-reminder.njk',
   },
+  AddServicesAndProductsMail: {
+    subject: 'Add your services and pricing on SabiGuy',
+    template: 'add-services-products-reminder.njk',
+  },
 });
 
 const sendAdminCampaignEmail = async (email, templateName, data = {}) => {

@@ -147,6 +147,9 @@ io.use(async (socket, next) => {
     }
     const jwt = require("jsonwebtoken");
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (decoded.tokenUse) {
+      return next(new Error("Authentication error: Full access token required"));
+    }
     socket.userId = decoded.id;
     socket.userType = decoded.role;
     next();

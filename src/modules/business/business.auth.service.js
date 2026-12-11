@@ -264,7 +264,11 @@ const loginBusiness = async ({ email, password }) => {
   };
 };
 
-const googleAuthBusiness = async (token, signupPlatform = "unknown") => {
+const googleAuthBusiness = async (
+  token,
+  signupPlatform = 'unknown',
+  allowCreate = false,
+) => {
   if (!token) {
     throw new AppError('Token is required', 400);
   }
@@ -326,6 +330,10 @@ const googleAuthBusiness = async (token, signupPlatform = "unknown") => {
     throw new AppError('Email already in use by an incompatible account type', 400);
   }
 
+  if (!allowCreate) {
+    throw new AppError('Invalid credentials', 400);
+  }
+
   // Create new business with Google
   business = new Business({
     email: normalizedEmail,
@@ -360,15 +368,17 @@ const googleAuthBusiness = async (token, signupPlatform = "unknown") => {
   };
 };
 
-// Both google-signup and google-login call the same unified handler
-const googleSignUpBusiness = googleAuthBusiness;
-const googleLogInBusiness = googleAuthBusiness;
+const googleSignUpBusiness = (token, signupPlatform = 'unknown') =>
+  googleAuthBusiness(token, signupPlatform, true);
+const googleLogInBusiness = (token, signupPlatform = 'unknown') =>
+  googleAuthBusiness(token, signupPlatform, false);
 
 const appleAuthBusiness = async (
   token,
   signupPlatform = 'unknown',
   nonce,
   fullName,
+  allowCreate = false,
 ) => {
   if (!token) {
     throw new AppError('Token is required', 400);
@@ -425,6 +435,10 @@ const appleAuthBusiness = async (
       'Email already in use by an incompatible account type',
       400,
     );
+  }
+
+  if (!allowCreate) {
+    throw new AppError('Invalid credentials', 400);
   }
 
   business = new Business({

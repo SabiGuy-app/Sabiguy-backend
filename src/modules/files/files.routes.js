@@ -1,7 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
-const authMiddleware = require('../../../middleware/authMiddleware');
+const {
+  providerOnboardingAuth,
+} = require('../../../middleware/providerOnboardingAuth');
 const { uploadFile } = require('./files.controller');
 
 const upload = multer({ dest: 'uploads/' });
@@ -18,22 +20,25 @@ const upload = multer({ dest: 'uploads/' });
  * /api/v1/file/{email}/{category}:
  *   post:
  *     summary: Upload a file for a user
+ *     description: Requires the account's bearer token. Provider onboarding tokens may upload only onboarding file categories to their own provider email.
  *     tags: [Files]
+ *     security:
+ *       - bearerAuth: []
  *     parameters:
  *       - in: path
  *         name: email
  *         required: true
  *         schema:
  *           type: string
- *         description: User email (provider, buyer, or businessOwner)
+ *         description: Email for the authenticated account
  *         example: user@example.com
  *       - in: path
  *         name: category
  *         required: true
  *         schema:
  *           type: string
- *           enum: [profile_pictures, work_visuals, identity_docs, certificates, facial_captures, other_files]
- *         description: File category (others will be stored as other_files)
+ *         enum: [profile_pictures, work_visuals, identity_docs, certificates, facial_captures, automobiles, other_files]
+ *         description: Onboarding tokens may upload these onboarding categories (others will be stored as other_files).
  *         example: profile_pictures
  *     requestBody:
  *       required: true
@@ -70,6 +75,10 @@ const upload = multer({ dest: 'uploads/' });
  *                 message:
  *                   type: string
  *                   example: No file uploaded
+ *       401:
+ *         description: Authentication token missing or invalid
+ *       403:
+ *         description: Token cannot upload this category or email does not match the authenticated account
  *       404:
  *         description: User not found
  *         content:
@@ -94,6 +103,11 @@ const upload = multer({ dest: 'uploads/' });
  *                   type: string
  *                   example: Upload failed
  */
-router.post('/:email/:category', upload.single('file'), uploadFile);
+router.post(
+  '/:email/:category',
+  providerOnboardingAuth,
+  upload.single('file'),
+  uploadFile,
+);
 
 module.exports = router;
