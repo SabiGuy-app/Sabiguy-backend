@@ -360,6 +360,28 @@ class ProviderController {
       }
 
       if (
+        Array.isArray(service) &&
+        service.some(
+          (item) =>
+            item?.subServices !== undefined &&
+            (!Array.isArray(item.subServices) ||
+              item.subServices.some(
+                (subService) =>
+                  !subService ||
+                  typeof subService !== 'object' ||
+                  Array.isArray(subService) ||
+                  typeof subService.subService !== 'string' ||
+                  !subService.subService.trim(),
+              )),
+        )
+      ) {
+        return res.status(400).json({
+          message:
+            'Each service subServices value must be an array of objects with a non-empty subService',
+        });
+      }
+
+      if (
         yearsOfExperience !== undefined &&
         (typeof yearsOfExperience !== 'number' || yearsOfExperience < 0)
       ) {
@@ -407,7 +429,18 @@ class ProviderController {
       if (service !== undefined) {
         provider.service = service.map((item = {}) => ({
           serviceName: item.serviceName,
+          description: item.description,
           duration: item.duration,
+          subServices: (item.subServices || []).map((subService) => ({
+            subService: subService.subService,
+            duration: subService.duration,
+            description: subService.description,
+            pricingModel: {
+              walk_in: subService.pricingModel?.walk_in,
+              provider_address: subService.pricingModel?.provider_address,
+              customer_address: subService.pricingModel?.customer_address,
+            },
+          })),
           pricingModel: {
             walk_in: item.pricingModel?.walk_in,
             provider_address: item.pricingModel?.provider_address,

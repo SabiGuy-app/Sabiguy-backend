@@ -1168,6 +1168,7 @@ class BookingController {
             : [];
       const normalizedServices = requestedServices.map((item) => ({
         serviceName: String(item?.serviceName || "").trim(),
+        subService: String(item?.subService || "").trim(),
         pricingOption: String(
           item?.pricingOption ?? req.body?.pricingOption ?? "",
         )
@@ -1354,10 +1355,25 @@ class BookingController {
               message: `${isBusinessBooking ? "Business" : "Provider"} does not offer ${requested.serviceName}`,
             });
         }
+        const selectedSubService = requested.subService
+          ? selectedService.subServices?.find(
+              (item) =>
+                String(item.subService || "")
+                  .trim()
+                  .toLowerCase() === requested.subService.toLowerCase(),
+            )
+          : null;
+        if (requested.subService && !selectedSubService) {
+          return res.status(400).json({
+            success: false,
+            message: `${isBusinessBooking ? "Business" : "Provider"} does not offer ${requested.subService} under ${requested.serviceName}`,
+          });
+        }
+        const pricedService = selectedSubService || selectedService;
         const price = Number(
           requested.pricingOption === "fixedprice"
-            ? selectedService.fixedPrice
-            : selectedService.pricingModel?.[requested.pricingOption],
+            ? pricedService.fixedPrice
+            : pricedService.pricingModel?.[requested.pricingOption],
         );
         if (!Number.isFinite(price) || price <= 0) {
           return res
@@ -1369,7 +1385,10 @@ class BookingController {
         }
         serviceItems.push({
           serviceName: requested.serviceName,
-          duration: selectedService.duration || null,
+          ...(selectedSubService
+            ? { subService: selectedSubService.subService }
+            : {}),
+          duration: pricedService.duration || null,
           pricingOption: requested.pricingOption,
           price,
         });
@@ -1843,7 +1862,7 @@ class BookingController {
         (term) =>
           new RegExp(
             Array.from(term, (character) => escapeRegex(character)).join(
-              "\\s*",
+              "[\\s_-]*",
             ),
             "i",
           ),
@@ -1922,6 +1941,8 @@ class BookingController {
                   { fullName: regex },
                   { BusinessName: regex },
                   { "service.serviceName": regex },
+                  { "job.service": regex },
+                  { "job.title": regex },
                   ...(productProviderIds.length
                     ? [{ _id: { $in: productProviderIds } }]
                     : []),
