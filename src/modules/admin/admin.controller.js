@@ -1,12 +1,14 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const Admin = require('./Admin.model');
 const Provider = require('../../../models/ServiceProvider');
 const Buyer = require('../../../models/ServiceUser');
 const Business = require('../business/business.model');
 const Booking = require('../bookings/Bookings.model.js');
 const WalletService = require('../wallet/wallet.service');
+const Wallet = require('../wallet/Wallet.model');
 const Transaction = require('../transactions/transaction.model');
 const notificationService = require('../../services/notification.service');
 const paymentService = require('../payment/payment.service');
@@ -36,6 +38,8 @@ class AdminController {
     this.deleteUser = this.deleteUser.bind(this);
     this.getPlatformFeeReport = this.getPlatformFeeReport.bind(this);
     this.getPlatformBalance = this.getPlatformBalance.bind(this);
+    this.getUserWalletBalances = this.getUserWalletBalances.bind(this);
+    this.clearUserWallets = this.clearUserWallets.bind(this);
     this.getOnlineBusiness = this.getOnlineBusiness.bind(this);
     this.getOnlineBusinesses = this.getOnlineBusinesses.bind(this);
     this.approveBookingCancellation =
@@ -1995,6 +1999,157 @@ class AdminController {
         message: 'Error fetching platform balance',
         error: error.message,
       });
+    }
+  }
+
+  async getUserWalletBalances(req, res) {
+    try {
+      if (req.user?.role !== 'admin') {
+        return res.status(403).json({ success: false, message: 'Admin access required' });
+      }
+
+      const { email, userId } = req.query;
+      if (email && userId) {
+        return res.status(400).json({ success: false, message: 'Provide either email or userId, not both' });
+      }
+
+      const customerModels = ['Buyer', 'Provider', 'Business'];
+      const baseQuery = { ownerModel: { $in: customerModels } };
+      if (email) {
+        const profile = await findUserByEmailAcrossDb(email);
+        if (!profile || !customerModels.includes(profile.model.modelName)) {
+          return res.status(404).json({ success: false, message: 'User not found' });
+        }
+        baseQuery.ownerId = profile.user._id;
+        baseQuery.ownerModel = profile.model.modelName;
+      } else if (userId) {
+        if (!/^[a-f\d]{24}$/i.test(userId)) {
+          return res.status(400).json({ success: false, message: 'userId must be a valid user ID' });
+        }
+        baseQuery.ownerId = userId;
+      }
+
+      if (email || userId) {
+        const wallet = await Wallet.findOne(baseQuery).populate({ path: 'ownerId', select: 'email fullName firstName lastName' }).lean();
+        if (!wallet) return res.status(404).json({ success: false, message: 'Wallet not found' });
+        return res.status(200).json({ success: true, data: wallet });
+      }
+
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 25));
+      const [wallets, total] = await Promise.all([
+        Wallet.find(baseQuery)
+          .sort({ createdAt: -1, _id: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .populate({ path: 'ownerId', select: 'email fullName firstName lastName' })
+          .lean(),
+        Wallet.countDocuments(baseQuery),
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        data: wallets,
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      });
+    } catch (error) {
+      console.error('User wallet balances error:', error);
+      return res.status(500).json({ success: false, message: 'Error fetching user wallet balances' });
+    }
+  }
+
+  async clearUserWallets(req, res) {
+    try {
+      if (req.user?.role !== 'admin') {
+        return res.status(403).json({ success: false, message: 'Admin access required' });
+      }
+
+      const supplied = req.body?.emails ?? req.body?.email;
+      const emails = Array.isArray(supplied) ? supplied : [supplied];
+      if (!emails.length || emails.some((email) => typeof email !== 'string' || !email.trim())) {
+        return res.status(400).json({ success: false, message: 'Provide email or a non-empty array of emails' });
+      }
+
+      const normalizedEmails = [...new Set(emails.map(normalizeEmail))];
+      if (normalizedEmails.length > 100) {
+        return res.status(400).json({ success: false, message: 'A maximum of 100 unique emails is allowed per request' });
+      }
+
+      const allowedModels = ['Buyer', 'Provider', 'Business'];
+      const results = [];
+      const ledgerEntries = [];
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          results.length = 0;
+          ledgerEntries.length = 0;
+          for (const email of normalizedEmails) {
+            const profile = await findUserByEmailAcrossDb(email);
+            if (!profile || !allowedModels.includes(profile.model.modelName)) {
+              results.push({ email, status: 'user_not_found' });
+              continue;
+            }
+
+            const wallet = await Wallet.findOne({
+              ownerId: profile.user._id,
+              ownerModel: profile.model.modelName,
+            }).session(session);
+            if (!wallet) {
+              results.push({ email, status: 'wallet_not_found', userId: String(profile.user._id) });
+              continue;
+            }
+
+            const before = {
+              available: Number(wallet.balance.available || 0),
+              pending: Number(wallet.balance.pending || 0),
+              total: Number(wallet.balance.total || 0),
+              bonus: Number(wallet.balance.bonus || 0),
+            };
+            const amount = before.available + before.pending + before.bonus;
+            if (amount <= 0) {
+              results.push({ email, status: 'already_clear', userId: String(profile.user._id), walletId: String(wallet._id) });
+              continue;
+            }
+
+            wallet.balance.available = 0;
+            wallet.balance.pending = 0;
+            wallet.balance.bonus = 0;
+            wallet.balance.total = 0;
+            wallet.lastTransactionAt = new Date();
+            await wallet.save({ session });
+
+            ledgerEntries.push({
+              reference: `admin_wallet_clear_${crypto.randomUUID()}`,
+              type: 'debit',
+              from: { userId: profile.user._id, userModel: profile.model.modelName, walletId: wallet._id },
+              to: { userModel: 'Platform' },
+              amount,
+              balances: {
+                before: { available: before.available, pending: before.pending, total: before.total },
+                after: { available: 0, pending: 0, total: 0 },
+              },
+              status: 'completed',
+              description: 'Wallet cleared by admin',
+              metadata: {
+                purpose: 'admin_wallet_clear',
+                adminId: req.user.id,
+                email,
+                clearedBonus: before.bonus,
+              },
+            });
+            results.push({ email, status: 'cleared', userId: String(profile.user._id), walletId: String(wallet._id), amountCleared: amount });
+          }
+
+          if (ledgerEntries.length) await Transaction.create(ledgerEntries, { session, ordered: true });
+        });
+      } finally {
+        await session.endSession();
+      }
+
+      return res.status(200).json({ success: true, data: results });
+    } catch (error) {
+      console.error('Clear user wallets error:', error);
+      return res.status(500).json({ success: false, message: 'Error clearing user wallets' });
     }
   }
 

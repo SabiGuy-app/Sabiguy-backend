@@ -428,6 +428,26 @@ test("searchGeneralProviders searches without location or geo queries", async ()
     assert.ok(
       productSearchRegexes[1].some((regex) => regex.test("Hair Dressing")),
     );
+
+    for (const [search, storedTitle] of [
+      ["motorbike rider", "motorbike_rider"],
+      ["car driver", "car_driver"],
+    ]) {
+      const responseForJobTitle = mockResponse();
+      await bookingController.searchGeneralProviders(
+        { body: { search } },
+        responseForJobTitle,
+      );
+      assert.equal(responseForJobTitle.statusCode, 200);
+      const providerSearchFields = providerQuery.$and[1].$or;
+      const titleRegex = providerSearchFields.find((field) => field["job.title"])
+        ?.["job.title"];
+      const jobServiceRegex = providerSearchFields.find(
+        (field) => field["job.service"],
+      )?.["job.service"];
+      assert.ok(titleRegex?.test(storedTitle));
+      assert.ok(jobServiceRegex?.test(storedTitle));
+    }
   } finally {
     Provider.find = originals.providerFind;
     Business.find = originals.businessFind;

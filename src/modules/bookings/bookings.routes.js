@@ -163,6 +163,10 @@ router.post(
  *                   properties:
  *                     serviceName:
  *                       type: string
+ *                     subService:
+ *                       type: string
+ *                       description: Optional priced sub-service under serviceName
+ *                       example: "Children Birthday Photography"
  *                     pricingOption:
  *                       type: string
  *                       enum: [walk_in, provider_address, customer_address, fixedPrice]
@@ -947,12 +951,13 @@ router.post(
  *       Filters are combined with AND.
  *
  *       - `search` is a partial, case-insensitive free-text search across names, service names,
- *         business categories, and approved product names or descriptions. Spaces within the
- *         search term are optional, so `haircream` also matches `Hair Cream`; common `-er`/`-ing`
- *         forms are treated as variants, so `hairdresser` can match `Hair Dressing`. Matching products
- *         are returned in the top-level `products` array, even if their seller does not qualify
- *         for the provider/business results; eligible sellers include all of their approved
- *         products in their own `products` array.
+ *         provider job services and titles, business categories, and approved product names or
+ *         descriptions. Spaces, underscores, and hyphens are interchangeable, so `motorbike rider`
+ *         matches a provider job title stored as `motorbike_rider`. The common `-er`/`-ing` forms
+ *         are also treated as variants, so `hairdresser` can match `Hair Dressing`. Matching
+ *         products are returned in the top-level `products` array, even if their seller does not
+ *         qualify for the provider/business results; eligible sellers include all of their
+ *         approved products in their own `products` array.
  *       - `serviceName` is an exact, case-insensitive service name filter.
  *       - `jobService` matches provider jobs and business categories or service names.
  *       - `businessName` is a partial, case-insensitive business-name filter.
