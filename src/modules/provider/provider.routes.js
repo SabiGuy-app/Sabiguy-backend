@@ -384,7 +384,7 @@ router.post(
  * /api/v1/provider/service-details:
  *   post:
  *     summary: Add or update provider service details
- *     description: Stores services, experience, working days, business hours, and work visuals for the authenticated provider.
+ *     description: Stores services, optional priced sub-services, experience, working days, business hours, and work visuals for the authenticated provider.
  *     tags: [Provider]
  *     security:
  *       - bearerAuth: []
@@ -402,8 +402,35 @@ router.post(
  *                   properties:
  *                     serviceName:
  *                       type: string
+ *                     description:
+ *                       type: string
+ *                       example: "Professional birthday photography services"
  *                     duration:
  *                       type: string
+ *                     subServices:
+ *                       type: array
+ *                       items:
+ *                         type: object
+ *                         required: [subService]
+ *                         properties:
+ *                           subService:
+ *                             type: string
+ *                             example: "Children Birthday Photography"
+ *                           duration:
+ *                             type: string
+ *                             example: "1 hour"
+ *                           description:
+ *                             type: string
+ *                             example: "Bright children photography"
+ *                           pricingModel:
+ *                             type: object
+ *                             properties:
+ *                               walk_in:
+ *                                 type: number
+ *                               provider_address:
+ *                                 type: number
+ *                               customer_address:
+ *                                 type: number
  *                     pricingModel:
  *                       type: object
  *                       properties:
@@ -482,7 +509,7 @@ router.post(
  * /api/v1/provider/service-details:
  *   patch:
  *     summary: Update provider service details
- *     description: Updates only the submitted fields. If service is supplied, it replaces the provider's service list.
+ *     description: Updates only the submitted fields. If service is supplied, it replaces the provider's service list. Each service can contain multiple subServices with their own duration, description, and pricingModel.
  *     tags: [Provider]
  *     security:
  *       - bearerAuth: []
@@ -500,8 +527,35 @@ router.post(
  *                   properties:
  *                     serviceName:
  *                       type: string
+ *                     description:
+ *                       type: string
+ *                       example: "Professional birthday photography services"
  *                     duration:
  *                       type: string
+ *                     subServices:
+ *                       type: array
+ *                       items:
+ *                         type: object
+ *                         required: [subService]
+ *                         properties:
+ *                           subService:
+ *                             type: string
+ *                             example: "Children Birthday Photography"
+ *                           duration:
+ *                             type: string
+ *                             example: "1 hour"
+ *                           description:
+ *                             type: string
+ *                             example: "Bright children photography"
+ *                           pricingModel:
+ *                             type: object
+ *                             properties:
+ *                               walk_in:
+ *                                 type: number
+ *                               provider_address:
+ *                                 type: number
+ *                               customer_address:
+ *                                 type: number
  *                     pricingModel:
  *                       type: object
  *                       properties:

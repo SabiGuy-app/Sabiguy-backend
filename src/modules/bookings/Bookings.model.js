@@ -82,6 +82,7 @@ const bookingSchema = new mongoose.Schema(
       items: [
         {
           serviceName: String,
+          subService: String,
           duration: String,
           pricingOption: {
             type: String,

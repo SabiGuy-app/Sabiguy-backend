@@ -107,7 +107,20 @@ const serviceProviderSchema = new mongoose.Schema(
     service: [
       {
         serviceName: { type: String },
+        description: { type: String },
         duration: { type: String },
+        subServices: [
+          {
+            subService: { type: String },
+            duration: { type: String },
+            description: { type: String },
+            pricingModel: {
+              walk_in: { type: Number },
+              provider_address: { type: Number },
+              customer_address: { type: Number },
+            },
+          },
+        ],
         pricingModel: {
           walk_in: { type: Number },
           provider_address: { type: Number },

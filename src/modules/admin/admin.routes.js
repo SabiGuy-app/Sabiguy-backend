@@ -804,6 +804,93 @@ router.get(
 
 /**
  * @swagger
+ * /api/v1/admin/user-wallet-balances:
+ *   get:
+ *     summary: Fetch customer wallet balances
+ *     tags: [Admins]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: email
+ *         schema: { type: string, format: email }
+ *       - in: query
+ *         name: userId
+ *         schema: { type: string }
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, minimum: 1, default: 1 }
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+ *     responses:
+ *       200:
+ *         description: Wallet balance or paginated wallet list
+ *       400:
+ *         description: Invalid filters
+ *       401:
+ *         description: Authentication required
+ *       403:
+ *         description: Admin access required
+ *       404:
+ *         description: User or wallet not found
+ */
+router.get(
+  "/user-wallet-balances",
+  adminAuthLimiter,
+  authMiddleware,
+  onlyRole("admin"),
+  AdminController.getUserWalletBalances,
+);
+
+/**
+ * @swagger
+ * /api/v1/admin/user-wallet-balances/clear:
+ *   post:
+ *     summary: Clear one or more customer wallets by email
+ *     tags: [Admins]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               email:
+ *                 type: string
+ *                 format: email
+ *               emails:
+ *                 type: array
+ *                 maxItems: 100
+ *                 items:
+ *                   type: string
+ *                   format: email
+ *             example:
+ *               emails: ["user@example.com", "provider@example.com"]
+ *     responses:
+ *       200:
+ *         description: Per-email wallet clearing results
+ *       400:
+ *         description: Invalid email input
+ *       401:
+ *         description: Authentication required
+ *       403:
+ *         description: Admin access required
+ *       500:
+ *         description: Wallet clearing failed
+ */
+router.post(
+  "/user-wallet-balances/clear",
+  adminAuthLimiter,
+  authMiddleware,
+  onlyRole("admin"),
+  AdminController.clearUserWallets,
+);
+
+/**
+ * @swagger
  * /api/v1/admin/users/{userType}/{userId}/deactivate:
  *   patch:
  *     summary: Deactivate or activate a user
