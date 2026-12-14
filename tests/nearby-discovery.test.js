@@ -25,11 +25,11 @@ const response = () => ({
   },
 });
 
-test('nearby providers returns only individual providers, nearest first, with pagination', async () => {
+test('nearby providers combines providers and businesses, excluding Transport & Logistics', async () => {
   const originalProviderAggregate = Provider.aggregate;
   const originalBusinessAggregate = Business.aggregate;
   let providerPipeline;
-  let businessQueried = false;
+  let businessPipeline;
 
   Provider.aggregate = async (pipeline) => {
     providerPipeline = pipeline;
@@ -37,15 +37,22 @@ test('nearby providers returns only individual providers, nearest first, with pa
       {
         metadata: [{ total: 2 }],
         results: [
-          { id: 'provider-2', distanceMeters: 3000, accountType: 'provider' },
           { id: 'provider-1', distanceMeters: 2000, accountType: 'provider' },
+          { id: 'provider-2', distanceMeters: 3000, accountType: 'provider' },
         ],
       },
     ];
   };
-  Business.aggregate = async () => {
-    businessQueried = true;
-    return [{ metadata: [{ total: 0 }], results: [] }];
+  Business.aggregate = async (pipeline) => {
+    businessPipeline = pipeline;
+    return [
+      {
+        metadata: [{ total: 1 }],
+        results: [
+          { id: 'business-1', distanceMeters: 1000, accountType: 'business' },
+        ],
+      },
+    ];
   };
 
   try {
@@ -53,23 +60,31 @@ test('nearby providers returns only individual providers, nearest first, with pa
     await ProviderController.getNearbyProviders(
       {
         body: { latitude: 6.5244, longitude: 3.3792 },
-        query: { page: '2', limit: '1' },
+        query: { page: '1', limit: '2' },
       },
       res,
     );
 
     assert.equal(res.statusCode, 200);
-    assert.equal(res.body.count, 1);
-    assert.equal(res.body.data[0].id, 'provider-2');
-    assert.equal(res.body.data[0].distanceKm, 3);
+    assert.equal(res.body.count, 2);
+    assert.deepEqual(
+      res.body.data.map(({ id, accountType, distanceKm }) => ({
+        id,
+        accountType,
+        distanceKm,
+      })),
+      [
+        { id: 'business-1', accountType: 'business', distanceKm: 1 },
+        { id: 'provider-1', accountType: 'provider', distanceKm: 2 },
+      ],
+    );
     assert.deepEqual(res.body.pagination, {
-      page: 2,
-      limit: 1,
-      total: 2,
+      page: 1,
+      limit: 2,
+      total: 3,
       totalPages: 2,
     });
 
-    assert.equal(businessQueried, false);
     assert.equal(
       providerPipeline.some((stage) => stage.$lookup),
       false,
@@ -84,6 +99,43 @@ test('nearby providers returns only individual providers, nearest first, with pa
       $exists: true,
       $ne: [],
     });
+    assert.deepEqual(geoNear.query.$nor, [
+      {
+        job: {
+          $elemMatch: {
+            service: {
+              $regex:
+                '^\\s*(?:transport\\s*&\\s*logistics|transport\\s+and\\s+logistics|transport-logistics)\\s*$',
+              $options: 'i',
+            },
+          },
+        },
+      },
+    ]);
+
+    const businessGeoNear = businessPipeline[0].$geoNear;
+    assert.equal(businessGeoNear.maxDistance, 50_000);
+    assert.deepEqual(businessGeoNear.near.coordinates, [3.3792, 6.5244]);
+    assert.equal(businessGeoNear.query.isActive, true);
+    assert.deepEqual(businessGeoNear.query.isDeleted, { $ne: true });
+    assert.deepEqual(businessGeoNear.query['currentLocation.coordinates'], {
+      $exists: true,
+      $ne: [],
+    });
+    assert.deepEqual(businessGeoNear.query.$nor, [
+      {
+        businessCategory: {
+          $regex:
+            '^\\s*(?:transport\\s*&\\s*logistics|transport\\s+and\\s+logistics|transport-logistics)\\s*$',
+          $options: 'i',
+        },
+      },
+    ]);
+    assert.deepEqual(
+      businessPipeline[1].$facet.results[2].$project.accountType,
+      { $literal: 'business' },
+    );
+
     // Browse discovery must not depend on real-time availability or freshness.
     assert.equal(geoNear.query['availability.isAvailable'], undefined);
     assert.equal(geoNear.query.isOnline, undefined);
@@ -248,6 +300,12 @@ test('nearby Swagger operations are public and document the coordinate body', ()
       operation.parameters.some((parameter) => parameter.name === 'limit'),
     );
   }
+  assert.deepEqual(
+    swaggerSpec.paths['/api/v1/provider/nearby'].post.responses['200']
+      .content['application/json'].schema.properties.data.items.properties
+      .accountType.enum,
+    ['provider', 'business'],
+  );
 });
 
 test('nearby POST routes are public and reject missing coordinates', async () => {

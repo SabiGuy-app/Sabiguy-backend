@@ -140,6 +140,16 @@ const processScheduledBookings = async (now = new Date()) => {
           "service";
         const notificationTasks = [];
 
+        notificationTasks.push(
+          notificationService.notifyUser(booking.userId, {
+            type: "booking_status_updated",
+            title: `Scheduled booking in ${reminder.minutes} minutes`,
+            message: `Your ${serviceName} service booking is scheduled to start in about ${reminder.minutes} minutes.`,
+            bookingId: booking._id,
+            scheduledStartAt: scheduledStart,
+          }),
+        );
+
         if (booking.businessId) {
           notificationTasks.push(
             notificationService.notifyBusiness(booking.businessId, {
