@@ -51,8 +51,61 @@ const buildGeoNearStage = ({
   },
 });
 
+/**
+ * Build the aggregation pipeline for nearby provider or business accounts.
+ * The supplied query filters eligible accounts, while the projection returns
+ * shared profile fields plus fields specific to the requested account type.
+ */
+const buildNearbyAccountsPipeline = ({
+  latitude,
+  longitude,
+  query,
+  accountType,
+  maxDistanceMeters,
+  resultLimit,
+}) => {
+  const projection = {
+    _id: 0,
+    id: { $toString: '$_id' },
+    accountType: { $literal: accountType },
+    fullName: { $ifNull: ['$fullName', '$BusinessName'] },
+    BusinessName: 1,
+    profilePicture: 1,
+    rating: 1,
+    services: '$service',
+    distanceMeters: 1,
+  };
+
+  if (accountType === 'provider') {
+    projection.providerAccountType = '$accountType';
+    projection.jobs = '$job';
+  } else {
+    projection.businessCategory = 1;
+  }
+
+  return [
+    buildGeoNearStage({
+      latitude,
+      longitude,
+      maxDistanceMeters,
+      query,
+    }),
+    {
+      $facet: {
+        metadata: [{ $count: 'total' }],
+        results: [
+          { $sort: { distanceMeters: 1, _id: 1 } },
+          { $limit: resultLimit },
+          { $project: projection },
+        ],
+      },
+    },
+  ];
+};
+
 module.exports = {
   parseCoordinates,
   metersToKilometers,
   buildGeoNearStage,
+  buildNearbyAccountsPipeline,
 };

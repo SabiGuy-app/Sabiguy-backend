@@ -36,13 +36,13 @@ const providerUpdateLimiter = rateLimit({
  * @swagger
  * /api/v1/provider/nearby:
  *   post:
- *     summary: Find nearby providers
+ *     summary: Find nearby providers and businesses
  *     description: >-
- *       Public lookup for active, non-deleted individual providers that have a
- *       saved location. Providers are discoverable even when they are not
- *       currently available or online. Results are ordered nearest first and
- *       limited to a 50 km straight-line radius. Exact coordinates are not
- *       returned. Businesses are not included.
+ *       Public lookup for active, non-deleted providers and businesses that
+ *       have a saved location. Transport & Logistics providers and businesses
+ *       are excluded. Results are ordered nearest first and limited to a 50 km
+ *       straight-line radius. Availability and online status are not required;
+ *       exact coordinates are not returned.
  *     tags: [Provider]
  *     security: []
  *     parameters:
@@ -64,7 +64,7 @@ const providerUpdateLimiter = rateLimit({
  *               longitude: { type: number, minimum: -180, maximum: 180, example: 3.3792 }
  *     responses:
  *       200:
- *         description: Nearby providers with distance in kilometers and pagination metadata
+ *         description: Nearby providers and businesses with distance in kilometers and pagination metadata
  *         content:
  *           application/json:
  *             schema:
@@ -81,14 +81,15 @@ const providerUpdateLimiter = rateLimit({
  *                     required: [id, accountType, distanceKm]
  *                     properties:
  *                       id: { type: string }
- *                       accountType: { type: string, enum: [provider] }
- *                       providerAccountType: { type: string, nullable: true }
+ *                       accountType: { type: string, enum: [provider, business] }
+ *                       providerAccountType: { type: string, nullable: true, description: Present for provider accounts }
  *                       fullName: { type: string, nullable: true }
  *                       BusinessName: { type: string, nullable: true }
  *                       profilePicture: { type: string, nullable: true }
  *                       rating: { type: object }
  *                       services: { type: array, items: { type: object } }
  *                       jobs: { type: array, items: { type: object } }
+ *                       businessCategory: { type: string, nullable: true, description: Present for business accounts }
  *                       distanceKm: { type: number, example: 2.45 }
  *                 pagination:
  *                   type: object

@@ -127,6 +127,29 @@ test(
           coordinates: [CENTER.longitude, CENTER.latitude],
         },
       });
+      const pTransport = await Provider.create({
+        fullName: 'Transport Provider',
+        email: `transport-${now}@test.local`,
+        isActive: true,
+        job: [{ service: 'Transport & Logistics', title: 'Car Driver' }],
+        currentLocation: {
+          type: 'Point',
+          coordinates: [CENTER.longitude, CENTER.latitude],
+        },
+      });
+      const pMixedCategory = await Provider.create({
+        fullName: 'Mixed Category Provider',
+        email: `mixed-${now}@test.local`,
+        isActive: true,
+        job: [
+          { service: 'Beauty & Personal Care', title: 'Hair Dresser' },
+          { service: 'Transport & Logistics', title: 'Car Driver' },
+        ],
+        currentLocation: {
+          type: 'Point',
+          coordinates: [CENTER.longitude, CENTER.latitude],
+        },
+      });
       const pDeleted = await Provider.create({
         fullName: 'Deleted Provider',
         email: `deleted-${now}@test.local`,
@@ -151,6 +174,18 @@ test(
         lastSeenAt: recent,
         lastLocationUpdate: recent,
         currentLocation: { type: 'Point', coordinates: [3.4, 6.55] },
+      });
+      const bTransport = await Business.create({
+        fullName: 'Transport Business Owner',
+        BusinessName: 'Transport Business',
+        email: `transport-business-${now}@test.local`,
+        accountType: 'business',
+        businessCategory: 'Transport & Logistics',
+        isActive: true,
+        currentLocation: {
+          type: 'Point',
+          coordinates: [CENTER.longitude, CENTER.latitude],
+        },
       });
       const bOffline = await Business.create({
         fullName: 'Offline Biz Owner',
@@ -230,7 +265,7 @@ test(
         product(bStaleSeen, 'business', 'Business', 'BSTALE-A', 1),
       ]);
 
-      // ---- Nearby providers (individual providers only) ----
+      // ---- Nearby providers and non-transport businesses ----
       const providerRes = makeRes();
       await ProviderController.getNearbyProviders(
         { body: CENTER, query: { limit: '20' } },
@@ -239,17 +274,20 @@ test(
 
       assert.equal(providerRes.statusCode, 200);
       assert.equal(providerRes.body.radiusKm, 50);
-      assert.equal(providerRes.body.pagination.total, 4);
-      assert.equal(providerRes.body.count, 4);
+      assert.equal(providerRes.body.pagination.total, 7);
+      assert.equal(providerRes.body.count, 7);
 
       const providersById = new Map(
         providerRes.body.data.map((row) => [row.id, row]),
       );
       // Active + located providers appear regardless of availability/freshness,
-      // but out-of-radius, deleted, and business accounts are excluded.
+      // except transport providers. Nearby non-transport businesses are included.
       assert.deepEqual(
         [...providersById.keys()].sort(),
         [
+          String(bNear._id),
+          String(bOffline._id),
+          String(bStaleSeen._id),
           String(pNear._id),
           String(pMid._id),
           String(pUnavailable._id),
@@ -258,10 +296,10 @@ test(
       );
       for (const excluded of [
         pFar,
+        pTransport,
+        pMixedCategory,
         pDeleted,
-        bNear,
-        bOffline,
-        bStaleSeen,
+        bTransport,
         bFar,
       ]) {
         assert.equal(providersById.has(String(excluded._id)), false);
@@ -271,6 +309,7 @@ test(
       assert.equal(providerIds[providerIds.length - 1], String(pMid._id));
       assert.ok(providersById.get(String(pMid._id)).distanceKm > 44);
       assert.ok(providersById.get(String(pMid._id)).distanceKm < 46);
+      assert.equal(providersById.get(String(bNear._id)).accountType, 'business');
       for (const closeId of [pNear._id, pUnavailable._id, pStale._id]) {
         assert.ok(providersById.get(String(closeId)).distanceKm < 0.01);
         assert.equal(
