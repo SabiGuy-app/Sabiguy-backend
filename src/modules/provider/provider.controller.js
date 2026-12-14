@@ -1,6 +1,7 @@
 const { randomInt } = require('crypto');
 const mongoose = require('mongoose');
 const Provider = require('../../../models/ServiceProvider');
+const Business = require('../business/business.model');
 const Product = require('../products/product.model');
 const Buyer = require('../../../models/ServiceUser');
 const Booking = require('../bookings/Bookings.model.js');
@@ -24,11 +25,16 @@ const { getPagination } = require('../../shared/utils/pagination');
 const {
   parseCoordinates,
   metersToKilometers,
-  buildGeoNearStage,
+  buildNearbyAccountsPipeline,
 } = require('../../shared/utils/geo');
 
 const STALE_LOCATION_MINUTES = Number(process.env.STALE_LOCATION_MINUTES || 10);
 const NEARBY_RADIUS_METERS = 50 * 1000;
+const TRANSPORT_LOGISTICS_CATEGORY = {
+  $regex:
+    '^\\s*(?:transport\\s*&\\s*logistics|transport\\s+and\\s+logistics|transport-logistics)\\s*$',
+  $options: 'i',
+};
 const PROVIDER_DIRECTORY_FIELDS =
   'fullName email profilePicture job service servicePlace availableDays businessHours currentLocation rating reviews completedJobs city BusinessName yearsOfExperience workVisuals availability kycVerified';
 
@@ -1647,9 +1653,9 @@ class ProviderController {
    * Find nearby providers
    * POST /api/v1/provider/nearby
    *
-   * Returns active, non-deleted individual providers with a saved location
-   * within 50 km, ordered nearest-first. Availability/online/freshness are not
-   * required so providers remain discoverable when they are not available.
+   * Returns active, non-deleted providers and businesses with saved locations
+   * within 50 km, ordered nearest-first. Transport & Logistics accounts are
+   * excluded; availability/online/freshness are not required.
    */
   async getNearbyProviders(req, res) {
     const coordinates = parseCoordinates(req.body);
@@ -1664,55 +1670,66 @@ class ProviderController {
 
     try {
       const resultLimit = skip + limit;
-      const [result] = await Provider.aggregate([
-        buildGeoNearStage({
-          latitude: coordinates.latitude,
-          longitude: coordinates.longitude,
-          maxDistanceMeters: NEARBY_RADIUS_METERS,
-          query: {
-            isActive: true,
-            isDeleted: { $ne: true },
-            'currentLocation.coordinates': { $exists: true, $ne: [] },
-          },
-        }),
-        {
-          $facet: {
-            metadata: [{ $count: 'total' }],
-            results: [
-              // $geoNear already returns nearest-first; the id tie-breaker keeps
-              // equal-distance results stable across pages.
-              { $sort: { distanceMeters: 1, _id: 1 } },
-              { $limit: resultLimit },
-              {
-                $project: {
-                  _id: 0,
-                  id: { $toString: '$_id' },
-                  accountType: { $literal: 'provider' },
-                  providerAccountType: '$accountType',
-                  fullName: { $ifNull: ['$fullName', '$BusinessName'] },
-                  BusinessName: 1,
-                  profilePicture: 1,
-                  rating: 1,
-                  services: '$service',
-                  jobs: '$job',
-                  distanceMeters: 1,
+      const [providerResult, businessResult] = await Promise.all([
+        Provider.aggregate(
+          buildNearbyAccountsPipeline({
+            latitude: coordinates.latitude,
+            longitude: coordinates.longitude,
+            accountType: 'provider',
+            maxDistanceMeters: NEARBY_RADIUS_METERS,
+            resultLimit,
+            query: {
+              isActive: true,
+              isDeleted: { $ne: true },
+              'currentLocation.coordinates': { $exists: true, $ne: [] },
+              $nor: [
+                {
+                  job: {
+                    $elemMatch: { service: TRANSPORT_LOGISTICS_CATEGORY },
+                  },
                 },
-              },
-            ],
-          },
-        },
+              ],
+            },
+          }),
+        ),
+        Business.aggregate(
+          buildNearbyAccountsPipeline({
+            latitude: coordinates.latitude,
+            longitude: coordinates.longitude,
+            accountType: 'business',
+            maxDistanceMeters: NEARBY_RADIUS_METERS,
+            resultLimit,
+            query: {
+              isActive: true,
+              isDeleted: { $ne: true },
+              'currentLocation.coordinates': { $exists: true, $ne: [] },
+              $nor: [
+                { businessCategory: TRANSPORT_LOGISTICS_CATEGORY },
+              ],
+            },
+          }),
+        ),
       ]);
 
-      const facet = result || { metadata: [], results: [] };
-      const total = facet.metadata?.[0]?.total || 0;
-      const data = facet.results
+      const providerFacet = providerResult[0] || {
+        metadata: [],
+        results: [],
+      };
+      const businessFacet = businessResult[0] || {
+        metadata: [],
+        results: [],
+      };
+      const total =
+        (providerFacet.metadata?.[0]?.total || 0) +
+        (businessFacet.metadata?.[0]?.total || 0);
+      const data = [...providerFacet.results, ...businessFacet.results]
         .sort(
           (a, b) =>
             a.distanceMeters - b.distanceMeters || a.id.localeCompare(b.id),
         )
         .slice(skip, resultLimit)
-        .map(({ distanceMeters, ...provider }) => ({
-          ...provider,
+        .map(({ distanceMeters, ...account }) => ({
+          ...account,
           distanceKm: metersToKilometers(distanceMeters),
         }));
 
