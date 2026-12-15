@@ -2,6 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const Staff = require("../src/modules/business/staff.model");
+const Provider = require("../models/ServiceProvider");
+const businessRepository = require("../src/modules/business/business.repository");
 const notificationService = require("../src/services/notification.service");
 const {
   clockInStaff,
@@ -53,6 +55,8 @@ const withMocks = async (
     find: Staff.find,
     findOne: Staff.findOne,
     exists: Staff.exists,
+    providerFindById: Provider.findById,
+    findBusinessById: businessRepository.findBusinessById,
     notifyBusiness: notificationService.notifyBusiness,
     notifyProvider: notificationService.notifyProvider,
   };
@@ -60,6 +64,18 @@ const withMocks = async (
   Staff.find = async () => records;
   Staff.findOne = async () => staff;
   Staff.exists = async () => onDutyElsewhere;
+  Provider.findById = () => ({
+    select: async () => ({
+      isActive: true,
+      isDeleted: false,
+      availability: { isAvailable: true },
+      currentLocation: { coordinates: [3.4, 6.5] },
+      lastLocationUpdate: new Date(),
+    }),
+  });
+  businessRepository.findBusinessById = async () => ({
+    BusinessName: "Test business",
+  });
   notificationService.notifyBusiness = async (id, data) => {
     notifications.push({ to: "business", id, ...data });
   };
@@ -74,6 +90,8 @@ const withMocks = async (
       findOne: originals.findOne,
       exists: originals.exists,
     });
+    Provider.findById = originals.providerFindById;
+    businessRepository.findBusinessById = originals.findBusinessById;
     notificationService.notifyBusiness = originals.notifyBusiness;
     notificationService.notifyProvider = originals.notifyProvider;
   }
@@ -89,9 +107,15 @@ test("clockInStaff creates a pending request without going on duty", async () =>
     assert.equal(result.clockRequest.action, "clock_in");
     assert.equal(result.clockRequest.status, "pending");
     assert.equal(staff.saved, true);
-    assert.equal(notifications.length, 1);
-    assert.equal(notifications[0].to, "business");
-    assert.equal(notifications[0].type, "staff_clock_in_requested");
+    assert.deepEqual(
+      notifications.map(({ to }) => to),
+      ["provider", "business"],
+    );
+    assert.ok(
+      notifications.every(
+        ({ type }) => type === "staff_clock_in_requested",
+      ),
+    );
   });
 });
 

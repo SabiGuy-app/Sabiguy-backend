@@ -137,10 +137,11 @@ test("isWithinBusinessHours supports overnight hours", () => {
   );
 });
 
-test("business search requires availability, presence and enough online on-duty staff", async () => {
+test("business search filters availability and presence and reports on-duty staff", async () => {
   const originalProviderAggregate = Provider.aggregate;
   const originalBusinessAggregate = Business.aggregate;
   const originalStaffFind = Staff.find;
+  const originalStaffDistinct = Staff.distinct;
   const originalProviderDistinct = Provider.distinct;
   let businessQuery;
   let providerQuery;
@@ -173,6 +174,7 @@ test("business search requires availability, presence and enough online on-duty 
     }
   }
   Staff.find = async () => onDuty;
+  Staff.distinct = async () => [];
   Provider.distinct = async (field, query) => {
     providerQuery = query;
     return online;
@@ -197,16 +199,18 @@ test("business search requires availability, presence and enough online on-duty 
     assert.ok(businessQuery.lastSeenAt.$gte instanceof Date);
     assert.equal(businessQuery.lastLocationUpdate, undefined);
 
-    assert.deepEqual(
-      results.map((account) => String(account.id)),
-      [BUSINESS_ID],
-    );
+    assert.deepEqual(results.map((account) => String(account.id)), [
+      BUSINESS_ID,
+      SHORT_STAFFED_ID,
+    ]);
     assert.equal(results[0].onDutyStaffCount, MIN_ON_DUTY_STAFF);
+    assert.equal(results[1].onDutyStaffCount, MIN_ON_DUTY_STAFF - 1);
     assert.ok(providerQuery.lastLocationUpdate.$gte instanceof Date);
   } finally {
     Provider.aggregate = originalProviderAggregate;
     Business.aggregate = originalBusinessAggregate;
     Staff.find = originalStaffFind;
+    Staff.distinct = originalStaffDistinct;
     Provider.distinct = originalProviderDistinct;
   }
 });

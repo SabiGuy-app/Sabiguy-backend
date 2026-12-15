@@ -4,6 +4,22 @@ const assert = require('node:assert/strict');
 const { getProducts } = require('../src/modules/products/product.controller');
 const Product = require('../src/modules/products/product.model');
 
+const productQuery = (products) => ({
+  populate() {
+    return this;
+  },
+  sort() {
+    return this;
+  },
+  skip() {
+    return this;
+  },
+  limit() {
+    return this;
+  },
+  lean: async () => products,
+});
+
 const withRes = () => {
   const res = {};
   res.status = (code) => {
@@ -17,42 +33,39 @@ const withRes = () => {
   return res;
 };
 
-test('GET /products defaults to pending for owner', async () => {
+test('GET /products returns all statuses by default for owner', async () => {
   const origFind = Product.find;
+  const origCountDocuments = Product.countDocuments;
   let filterUsed;
   Product.find = (filter) => {
     filterUsed = filter;
-    return {
-      sort: () => ({
-        lean: async () => [{ name: 'Test', status: 'pending' }],
-      }),
-    };
+    return productQuery([{ name: 'Test', status: 'pending' }]);
   };
+  Product.countDocuments = async () => 1;
 
   try {
     const req = { user: { id: 'u1', role: 'provider' }, query: {} };
     const res = withRes();
     await getProducts(req, res);
     assert.equal(res.statusCode, 200);
-    assert.equal(filterUsed.status, 'pending');
+    assert.equal(filterUsed.status, undefined);
     assert.equal(filterUsed.owner, 'u1');
     assert.equal(filterUsed.ownerModel, 'Provider');
   } finally {
     Product.find = origFind;
+    Product.countDocuments = origCountDocuments;
   }
 });
 
 test('GET /products accepts status filter for owner', async () => {
   const origFind = Product.find;
+  const origCountDocuments = Product.countDocuments;
   let filterUsed;
   Product.find = (filter) => {
     filterUsed = filter;
-    return {
-      sort: () => ({
-        lean: async () => [],
-      }),
-    };
+    return productQuery([]);
   };
+  Product.countDocuments = async () => 0;
 
   try {
     const req = { user: { id: 'b1', role: 'businessOwner' }, query: { status: 'approved' } };
@@ -63,22 +76,19 @@ test('GET /products accepts status filter for owner', async () => {
     assert.equal(filterUsed.ownerModel, 'Business');
   } finally {
     Product.find = origFind;
+    Product.countDocuments = origCountDocuments;
   }
 });
 
 test('GET /products allows admin and uses status filter', async () => {
   const origFind = Product.find;
+  const origCountDocuments = Product.countDocuments;
   let filterUsed;
   Product.find = (filter) => {
     filterUsed = filter;
-    return {
-      populate: () => ({
-        sort: () => ({
-          lean: async () => [],
-        }),
-      }),
-    };
+    return productQuery([]);
   };
+  Product.countDocuments = async () => 0;
 
   try {
     const req = { user: { role: 'admin' }, query: { status: 'rejected' } };
@@ -88,5 +98,6 @@ test('GET /products allows admin and uses status filter', async () => {
     assert.equal(filterUsed.status, 'rejected');
   } finally {
     Product.find = origFind;
+    Product.countDocuments = origCountDocuments;
   }
 });
