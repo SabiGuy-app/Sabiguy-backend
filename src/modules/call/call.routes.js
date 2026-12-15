@@ -61,6 +61,22 @@ router.get("/pending", authMiddleware, async (req, res) => {
   try {
     const { bookingId } = req.query;
     if (!bookingId) return res.status(400).json({ message: "bookingId is required" });
+    const chatService = require("../chat/chat.service");
+    try {
+      await chatService.canAccessChat(bookingId, req.user.id);
+    } catch (error) {
+      if (error.message === "Booking not found") {
+        return res.status(404).json({ message: error.message });
+      }
+      if (
+        error.message.startsWith("Chat not available for booking status:") ||
+        error.message === "You are not authorized to access this chat"
+      ) {
+        return res.status(403).json({ message: error.message });
+      }
+      throw error;
+    }
+
     const call = await Call.findOne({
       bookingId,
       receiverId: req.user.id,

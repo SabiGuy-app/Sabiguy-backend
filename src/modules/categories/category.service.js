@@ -7,11 +7,26 @@ const normalizeSlug = (value) => String(value || "")
   .replace(/[^a-z0-9]+/g, "-")
   .replace(/^-|-$/g, "");
 
+const normalizeSubServices = (subServices = []) => Array.isArray(subServices)
+  ? subServices
+    .filter((subService) => subService && String(subService.name || subService).trim())
+    .map((subService) => typeof subService === "string"
+      ? { id: normalizeSlug(subService), name: subService.trim() }
+      : {
+        id: normalizeSlug(subService.id || subService.name),
+        name: String(subService.name).trim(),
+      })
+  : [];
+
 const normalizeServices = (services = []) => services
   .filter((service) => service && String(service.name || service).trim())
   .map((service) => typeof service === "string"
-    ? { id: normalizeSlug(service), name: service.trim() }
-    : { id: normalizeSlug(service.id || service.name), name: String(service.name).trim() });
+    ? { id: normalizeSlug(service), name: service.trim(), subServices: [] }
+    : {
+      id: normalizeSlug(service.id || service.name),
+      name: String(service.name).trim(),
+      subServices: normalizeSubServices(service.subServices),
+    });
 
 exports.seedCatalog = () => repository.upsertMany(CATEGORY_CATALOG.map((category) => ({
   slug: category.id,

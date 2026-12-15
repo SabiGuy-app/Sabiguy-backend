@@ -1047,7 +1047,7 @@ const getAllStaff = async (businessId, options = {}) => {
           : { $nin: onlineProviderIds };
     } else if (!Staff.STAFF_STATUSES.includes(status)) {
       throw new ValidationError(
-        `status must be ACTIVE, OFFLINE, or one of: ${Staff.STAFF_STATUSES.filter((s) => s !== 'ACTIVE').join(', ')}`,
+        `status must be one of: ACTIVE, OFFLINE, ${Staff.STAFF_STATUSES.filter((s) => s !== 'ACTIVE').join(', ')}`,
       );
     } else {
       filter.status = status;
