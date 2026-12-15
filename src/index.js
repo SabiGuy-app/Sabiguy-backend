@@ -337,6 +337,40 @@ io.on("connection", (socket) => {
     "call:initiate",
     async ({ bookingId, targetId, targetType, offer }) => {
       try {
+        const chatService = require("./modules/chat/chat.service");
+        const { booking: bookingAccess } = await chatService.canAccessChat(
+          bookingId,
+          socket.userId,
+        );
+        const callerIsBuyer =
+          socket.userType === "buyer" &&
+          String(bookingAccess.userId?._id || bookingAccess.userId) ===
+            String(socket.userId);
+        const callerIsProvider =
+          socket.userType === "provider" &&
+          String(bookingAccess.providerId?._id || bookingAccess.providerId) ===
+            String(socket.userId);
+        const expectedTargetType = callerIsBuyer
+          ? "provider"
+          : callerIsProvider
+            ? "buyer"
+            : null;
+        const expectedTargetId = callerIsBuyer
+          ? bookingAccess.providerId?._id || bookingAccess.providerId
+          : callerIsProvider
+            ? bookingAccess.userId?._id || bookingAccess.userId
+            : null;
+
+        if (
+          !expectedTargetType ||
+          targetType !== expectedTargetType ||
+          String(targetId) !== String(expectedTargetId)
+        ) {
+          throw new Error(
+            "You are not authorized to call this user for this booking",
+          );
+        }
+
         const iceServers = await turnService.getIceServers();
         const receiverRoom = `${targetType}:${targetId}`;
 
@@ -344,8 +378,6 @@ io.on("connection", (socket) => {
         try {
           const Booking = require("./modules/bookings/Bookings.model");
           const booking = await Booking.findById(bookingId).select("userId providerId").lean();
-          const callerIsBuyer = socket.userType === "buyer" && String(booking?.userId) === String(socket.userId);
-          const callerIsProvider = socket.userType === "provider" && String(booking?.providerId) === String(socket.userId);
           const receiverIsBuyer = targetType === "buyer" && String(booking?.userId) === String(targetId);
           const receiverIsProvider = targetType === "provider" && String(booking?.providerId) === String(targetId);
           if (booking && (callerIsBuyer || callerIsProvider) && (receiverIsBuyer || receiverIsProvider) && offer) {
@@ -408,7 +440,7 @@ io.on("connection", (socket) => {
         );
       } catch (error) {
         console.error("call:initiate error:", error.message);
-        socket.emit("error", { message: "Failed to initiate call" });
+        socket.emit("error", { message: error.message || "Failed to initiate call" });
       }
     },
   );

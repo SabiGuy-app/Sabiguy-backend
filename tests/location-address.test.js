@@ -18,6 +18,7 @@ const BUYER_ID = "64e000000000000000000001";
 const CACHED = {
   address: "12 Admiralty Way, Lekki Phase 1, Lagos",
   coordinates: [3.4723, 6.4474], // [lng, lat]
+  addressCoordinates: [3.4723, 6.4474], // [lng, lat]
 };
 
 test("new geo-indexed accounts do not get malformed currentLocation defaults", () => {
@@ -33,17 +34,22 @@ test("new geo-indexed accounts do not get malformed currentLocation defaults", (
 });
 
 // Replaces reverseGeocode for the duration of a test, counting calls.
-const withGeocode = async (impl, run) => {
+const withGeocode = async (impl, run, geocodeAddressImpl) => {
   const original = geolocationService.reverseGeocode;
+  const originalGeocodeAddress = geolocationService.geocodeAddress;
   const calls = [];
   geolocationService.reverseGeocode = async (...args) => {
     calls.push(args);
     return impl(...args);
   };
+  if (geocodeAddressImpl) {
+    geolocationService.geocodeAddress = geocodeAddressImpl;
+  }
   try {
     await run(calls);
   } finally {
     geolocationService.reverseGeocode = original;
+    geolocationService.geocodeAddress = originalGeocodeAddress;
   }
 };
 
@@ -73,6 +79,7 @@ test("an address sent by the app wins", async () => {
       });
       assert.equal(address, "5 Allen Avenue, Ikeja");
     },
+    async () => ({ latitude: 6.5, longitude: 3.4 }),
   );
 });
 
@@ -114,8 +121,8 @@ test("geocode failure falls back to the cache, then to coordinates", async () =>
     async () => {
       assert.equal(
         await geolocationService.resolveLocationAddress({
-          latitude: 6.4281,
-          longitude: 3.4219,
+          latitude: 6.4475,
+          longitude: 3.4723,
           existingLocation: CACHED,
         }),
         CACHED.address,

@@ -39,19 +39,36 @@ const router = express.Router();
  *                   type: object
  *                   required: [name, slug, services]
  *                   properties:
- *                     name: { type: string, example: Transport & Logistics }
- *                     slug: { type: string, example: transport-logistics }
+ *                     name: { type: string, example: Beauty & Personal Care }
+ *                     slug: { type: string, example: beauty-personal-care }
  *                     services:
  *                       type: array
- *                       items: { type: string }
- *                       example: [Motorbike Rider, Car Driver]
+ *                       items:
+ *                         type: object
+ *                         required: [id, name]
+ *                         properties:
+ *                           id: { type: string, example: barbing }
+ *                           name: { type: string, example: Barbing }
+ *                           subServices:
+ *                             type: array
+ *                             items:
+ *                               type: object
+ *                               required: [id, name]
+ *                               properties:
+ *                                 id: { type: string, example: shaving }
+ *                                 name: { type: string, example: Shaving }
  *             example:
  *               categories:
- *                 - name: Transport & Logistics
- *                   slug: transport-logistics
+ *                 - name: Beauty & Personal Care
+ *                   slug: beauty-personal-care
  *                   services:
- *                     - Motorbike Rider
- *                     - Car Driver
+ *                     - id: barbing
+ *                       name: Barbing
+ *                       subServices:
+ *                         - id: shaving
+ *                           name: Shaving
+ *                         - id: fading
+ *                           name: Fading
  *     responses:
  *       200: { description: Shared constants seeded }
  *       201: { description: Category created or updated }
@@ -72,10 +89,60 @@ router.post("/", authMiddleware, adminOnly, createCategory);
  * /api/v1/categories:
  *   get:
  *     summary: Get all service categories
+ *     description: Returns each category with its services and any nested subServices.
  *     tags: [Categories]
  *     responses:
  *       200:
  *         description: List of categories and services
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success: { type: boolean, example: true }
+ *                 count: { type: integer, example: 1 }
+ *                 data:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     properties:
+ *                       _id: { type: string, example: 6ae1cfe88a154105c2875976 }
+ *                       name: { type: string, example: Beauty & Personal Care }
+ *                       slug: { type: string, example: beauty-personal-care }
+ *                       services:
+ *                         type: array
+ *                         items:
+ *                           type: object
+ *                           properties:
+ *                             _id: { type: string, example: 6ae1cfe88a154105c2875977 }
+ *                             id: { type: string, example: barbing }
+ *                             name: { type: string, example: Barbing }
+ *                             subServices:
+ *                               type: array
+ *                               items:
+ *                                 type: object
+ *                                 properties:
+ *                                   _id: { type: string, example: 6ae1cfe88a154105c2875978 }
+ *                                   id: { type: string, example: shaving }
+ *                                   name: { type: string, example: Shaving }
+ *             example:
+ *               success: true
+ *               count: 1
+ *               data:
+ *                 - _id: 6ae1cfe88a154105c2875976
+ *                   name: Beauty & Personal Care
+ *                   slug: beauty-personal-care
+ *                   services:
+ *                     - _id: 6ae1cfe88a154105c2875977
+ *                       id: barbing
+ *                       name: Barbing
+ *                       subServices:
+ *                         - _id: 6ae1cfe88a154105c2875978
+ *                           id: shaving
+ *                           name: Shaving
+ *                         - _id: 6ae1cfe88a154105c2875979
+ *                           id: fading
+ *                           name: Fading
  */
 /**
  * @swagger
@@ -103,9 +170,18 @@ router.post("/", authMiddleware, adminOnly, createCategory);
  *                 type: array
  *                 items:
  *                   type: object
+ *                   required: [id, name]
  *                   properties:
  *                     id: { type: string }
  *                     name: { type: string }
+ *                     subServices:
+ *                       type: array
+ *                       items:
+ *                         type: object
+ *                         required: [id, name]
+ *                         properties:
+ *                           id: { type: string }
+ *                           name: { type: string }
  *     responses:
  *       200: { description: Category updated }
  *       404: { description: Category not found }
