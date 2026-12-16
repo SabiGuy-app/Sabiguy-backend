@@ -37,8 +37,20 @@ test('nearby providers combines providers and businesses, excluding Transport & 
       {
         metadata: [{ total: 2 }],
         results: [
-          { id: 'provider-1', distanceMeters: 2000, accountType: 'provider' },
-          { id: 'provider-2', distanceMeters: 3000, accountType: 'provider' },
+          {
+            id: 'provider-1',
+            distanceMeters: 2000,
+            accountType: 'provider',
+            isAvailable: true,
+            lastLocationUpdate: new Date(),
+          },
+          {
+            id: 'provider-2',
+            distanceMeters: 3000,
+            accountType: 'provider',
+            isAvailable: false,
+            lastLocationUpdate: new Date(),
+          },
         ],
       },
     ];
@@ -49,7 +61,12 @@ test('nearby providers combines providers and businesses, excluding Transport & 
       {
         metadata: [{ total: 1 }],
         results: [
-          { id: 'business-1', distanceMeters: 1000, accountType: 'business' },
+          {
+            id: 'business-1',
+            distanceMeters: 1000,
+            accountType: 'business',
+            lastLocationUpdate: new Date(Date.now() - 60 * 60 * 1000),
+          },
         ],
       },
     ];
@@ -60,29 +77,46 @@ test('nearby providers combines providers and businesses, excluding Transport & 
     await ProviderController.getNearbyProviders(
       {
         body: { latitude: 6.5244, longitude: 3.3792 },
-        query: { page: '1', limit: '2' },
+        query: { page: '1', limit: '3' },
       },
       res,
     );
 
     assert.equal(res.statusCode, 200);
-    assert.equal(res.body.count, 2);
+    assert.equal(res.body.count, 3);
     assert.deepEqual(
-      res.body.data.map(({ id, accountType, distanceKm }) => ({
+      res.body.data.map(({ id, accountType, distanceKm, online }) => ({
         id,
         accountType,
         distanceKm,
+        online,
       })),
       [
-        { id: 'business-1', accountType: 'business', distanceKm: 1 },
-        { id: 'provider-1', accountType: 'provider', distanceKm: 2 },
+        {
+          id: 'business-1',
+          accountType: 'business',
+          distanceKm: 1,
+          online: false,
+        },
+        {
+          id: 'provider-1',
+          accountType: 'provider',
+          distanceKm: 2,
+          online: true,
+        },
+        {
+          id: 'provider-2',
+          accountType: 'provider',
+          distanceKm: 3,
+          online: false,
+        },
       ],
     );
     assert.deepEqual(res.body.pagination, {
       page: 1,
-      limit: 2,
+      limit: 3,
       total: 3,
-      totalPages: 2,
+      totalPages: 1,
     });
 
     assert.equal(
@@ -99,19 +133,9 @@ test('nearby providers combines providers and businesses, excluding Transport & 
       $exists: true,
       $ne: [],
     });
-    assert.deepEqual(geoNear.query.$nor, [
-      {
-        job: {
-          $elemMatch: {
-            service: {
-              $regex:
-                '^\\s*(?:transport\\s*&\\s*logistics|transport\\s+and\\s+logistics|transport-logistics)\\s*$',
-              $options: 'i',
-            },
-          },
-        },
-      },
-    ]);
+    assert.deepEqual(geoNear.query.job, {
+      $not: { $elemMatch: { service: 'transport' } },
+    });
 
     const businessGeoNear = businessPipeline[0].$geoNear;
     assert.equal(businessGeoNear.maxDistance, 50_000);
@@ -305,6 +329,13 @@ test('nearby Swagger operations are public and document the coordinate body', ()
       .content['application/json'].schema.properties.data.items.properties
       .accountType.enum,
     ['provider', 'business'],
+  );
+  assert.equal(
+    swaggerSpec.paths['/api/v1/provider/nearby'].post.responses['200']
+      .content['application/json'].schema.properties.data.items.required.includes(
+        'online',
+      ),
+    true,
   );
 });
 

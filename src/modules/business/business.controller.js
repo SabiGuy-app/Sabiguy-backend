@@ -39,12 +39,35 @@ const getAllBusinesses = async (req, res, next) => {
 
     // Add search/filter functionality
     let filters = {};
+    const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
     if (req.query.search) {
+      const searchPattern = escapeRegex(String(req.query.search));
       filters.$or = [
-        { BusinessName: { $regex: req.query.search, $options: "i" } },
-        { email: { $regex: req.query.search, $options: "i" } },
-        { regNumber: { $regex: req.query.search, $options: "i" } },
+        { BusinessName: { $regex: searchPattern, $options: "i" } },
+        { email: { $regex: searchPattern, $options: "i" } },
+        { regNumber: { $regex: searchPattern, $options: "i" } },
       ];
+    }
+
+    if (req.query.name !== undefined) {
+      if (typeof req.query.name !== "string" || !req.query.name.trim()) {
+        return res.status(400).json({ success: false, message: "Invalid name" });
+      }
+      filters.BusinessName = {
+        $regex: escapeRegex(req.query.name.trim()),
+        $options: "i",
+      };
+    }
+
+    if (req.query.email !== undefined) {
+      if (typeof req.query.email !== "string" || !req.query.email.trim()) {
+        return res.status(400).json({ success: false, message: "Invalid email" });
+      }
+      filters.email = {
+        $regex: escapeRegex(req.query.email.trim()),
+        $options: "i",
+      };
     }
 
     if (req.query.isActive !== undefined) {

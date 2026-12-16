@@ -44,6 +44,20 @@ const router = express.Router();
  *           type: integer
  *           example: 20
  *         description: Items per page (default 20, max 100)
+ *       - name: name
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: string
+ *           example: Ada
+ *         description: Case-insensitive partial match against buyer name fields
+ *       - name: email
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: string
+ *           example: ada@example.com
+ *         description: Case-insensitive partial match against buyer email
  *     responses:
  *       200:
  *         description: List of all buyers
@@ -102,6 +116,20 @@ router.get("/buyers", getAllBuyers);
  *           type: integer
  *           example: 20
  *         description: Items per page (default 20, max 100)
+ *       - name: name
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: string
+ *           example: Ada
+ *         description: Case-insensitive partial match against provider first, middle, last, or business name
+ *       - name: email
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: string
+ *           example: ada@example.com
+ *         description: Case-insensitive partial match against provider email
  *       - name: kycLevel
  *         in: query
  *         required: false
@@ -216,6 +244,20 @@ router.get("/providers", getAllProviders);
  *           type: integer
  *           example: 20
  *         description: Items per page (default 20, max 100)
+ *       - name: name
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: string
+ *           example: Ada
+ *         description: Case-insensitive partial match across buyer and provider name fields
+ *       - name: email
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: string
+ *           example: ada@example.com
+ *         description: Case-insensitive partial match across buyer and provider emails
  *     responses:
  *       200:
  *         description: Combined list of all users

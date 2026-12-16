@@ -30,7 +30,7 @@ const {
 
 const STALE_LOCATION_MINUTES = Number(process.env.STALE_LOCATION_MINUTES || 10);
 const NEARBY_RADIUS_METERS = 50 * 1000;
-const TRANSPORT_LOGISTICS_CATEGORY = {
+const TRANSPORT_LOGISTICS_BUSINESS_CATEGORY = {
   $regex:
     '^\\s*(?:transport\\s*&\\s*logistics|transport\\s+and\\s+logistics|transport-logistics)\\s*$',
   $options: 'i',
@@ -1654,8 +1654,11 @@ class ProviderController {
    * POST /api/v1/provider/nearby
    *
    * Returns active, non-deleted providers and businesses with saved locations
-   * within 50 km, ordered nearest-first. Transport & Logistics accounts are
-   * excluded; availability/online/freshness are not required.
+   * within 50 km, ordered nearest-first. Providers with the transport service
+   * and businesses in the Transport & Logistics category are excluded;
+   * availability/online/freshness are not required for inclusion. The online
+   * field reflects the same availability and location-freshness rules as the
+   * general booking search.
    */
   async getNearbyProviders(req, res) {
     const coordinates = parseCoordinates(req.body);
@@ -1682,13 +1685,7 @@ class ProviderController {
               isActive: true,
               isDeleted: { $ne: true },
               'currentLocation.coordinates': { $exists: true, $ne: [] },
-              $nor: [
-                {
-                  job: {
-                    $elemMatch: { service: TRANSPORT_LOGISTICS_CATEGORY },
-                  },
-                },
-              ],
+              job: { $not: { $elemMatch: { service: 'transport' } } },
             },
           }),
         ),
@@ -1704,7 +1701,7 @@ class ProviderController {
               isDeleted: { $ne: true },
               'currentLocation.coordinates': { $exists: true, $ne: [] },
               $nor: [
-                { businessCategory: TRANSPORT_LOGISTICS_CATEGORY },
+                { businessCategory: TRANSPORT_LOGISTICS_BUSINESS_CATEGORY },
               ],
             },
           }),
@@ -1722,16 +1719,32 @@ class ProviderController {
       const total =
         (providerFacet.metadata?.[0]?.total || 0) +
         (businessFacet.metadata?.[0]?.total || 0);
+      const onlineThreshold = new Date(
+        Date.now() - STALE_LOCATION_MINUTES * 60 * 1000,
+      );
       const data = [...providerFacet.results, ...businessFacet.results]
         .sort(
           (a, b) =>
             a.distanceMeters - b.distanceMeters || a.id.localeCompare(b.id),
         )
         .slice(skip, resultLimit)
-        .map(({ distanceMeters, ...account }) => ({
-          ...account,
-          distanceKm: metersToKilometers(distanceMeters),
-        }));
+        .map(
+          ({
+            distanceMeters,
+            lastLocationUpdate,
+            isAvailable,
+            ...account
+          }) => ({
+            ...account,
+            online:
+              Boolean(
+                lastLocationUpdate &&
+                  new Date(lastLocationUpdate) >= onlineThreshold,
+              ) &&
+              (account.accountType !== 'provider' || isAvailable === true),
+            distanceKm: metersToKilometers(distanceMeters),
+          }),
+        );
 
       return res.status(200).json({
         success: true,
