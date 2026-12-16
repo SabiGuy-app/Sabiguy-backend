@@ -73,12 +73,14 @@ const buildNearbyAccountsPipeline = ({
     profilePicture: 1,
     rating: 1,
     services: '$service',
+    lastLocationUpdate: 1,
     distanceMeters: 1,
   };
 
   if (accountType === 'provider') {
     projection.providerAccountType = '$accountType';
     projection.jobs = '$job';
+    projection.isAvailable = '$availability.isAvailable';
   } else {
     projection.businessCategory = 1;
   }
