@@ -39,10 +39,12 @@ const providerUpdateLimiter = rateLimit({
  *     summary: Find nearby providers and businesses
  *     description: >-
  *       Public lookup for active, non-deleted providers and businesses that
- *       have a saved location. Transport & Logistics providers and businesses
- *       are excluded. Results are ordered nearest first and limited to a 50 km
- *       straight-line radius. Availability and online status are not required;
- *       exact coordinates are not returned.
+ *       have a saved location. Providers whose job.service is "transport" and
+ *       businesses categorized as Transport & Logistics are excluded. Results
+ *       are ordered nearest first and limited to a 50 km
+ *       straight-line radius. Accounts are returned regardless of availability
+ *       or online status; the online field uses the same freshness rules as the
+ *       general booking search. Exact coordinates are not returned.
  *     tags: [Provider]
  *     security: []
  *     parameters:
@@ -78,7 +80,7 @@ const providerUpdateLimiter = rateLimit({
  *                   type: array
  *                   items:
  *                     type: object
- *                     required: [id, accountType, distanceKm]
+ *                     required: [id, accountType, distanceKm, online]
  *                     properties:
  *                       id: { type: string }
  *                       accountType: { type: string, enum: [provider, business] }
@@ -91,6 +93,7 @@ const providerUpdateLimiter = rateLimit({
  *                       jobs: { type: array, items: { type: object } }
  *                       businessCategory: { type: string, nullable: true, description: Present for business accounts }
  *                       distanceKm: { type: number, example: 2.45 }
+ *                       online: { type: boolean, description: Providers require availability enabled and a fresh location heartbeat; businesses require a fresh location heartbeat. }
  *                 pagination:
  *                   type: object
  *                   required: [page, limit, total, totalPages]

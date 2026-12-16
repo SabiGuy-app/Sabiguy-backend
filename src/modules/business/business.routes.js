@@ -48,6 +48,27 @@ const onlyRole = require("../../../middleware/roleMiddleware");
  *     tags: [Business]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - name: name
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: string
+ *           example: Acme
+ *         description: Case-insensitive partial match against business name
+ *       - name: email
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: string
+ *           example: contact@example.com
+ *         description: Case-insensitive partial match against business email
+ *       - name: search
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: string
+ *         description: Search business name, email, or registration number
  *     responses:
  *       200:
  *         description: List of businesses retrieved successfully

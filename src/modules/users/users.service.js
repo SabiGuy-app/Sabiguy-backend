@@ -33,10 +33,44 @@ const applyOptionalString = (payload, sourceField, targetField, updates) => {
   updates[targetField] = value;
 };
 
+const getNameEmailQuery = ({ name, email }) => {
+  const query = {};
+  const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  if (name !== undefined) {
+    if (typeof name !== 'string' || !name.trim()) {
+      const error = new Error('Invalid name');
+      error.statusCode = 400;
+      throw error;
+    }
+    const pattern = new RegExp(escapeRegex(name.trim()), 'i');
+    query.$or = [
+      { first_name: pattern },
+      { last_name: pattern },
+      { middle_name: pattern },
+      { fullName: pattern },
+      { BusinessName: pattern },
+    ];
+  }
+
+  if (email !== undefined) {
+    if (typeof email !== 'string' || !email.trim()) {
+      const error = new Error('Invalid email');
+      error.statusCode = 400;
+      throw error;
+    }
+    query.email = new RegExp(escapeRegex(email.trim()), 'i');
+  }
+
+  return query;
+};
+
 const getAllBuyers = async (req) => {
   const { page, limit, skip } = getPagination(req);
+  const query = getNameEmailQuery(req.query);
 
   const [result] = await Buyer.aggregate([
+    { $match: query },
     { $sort: { createdAt: -1, _id: -1 } },
     {
       $facet: {
@@ -92,8 +126,34 @@ const getAllBuyers = async (req) => {
 
 const getAllProviders = async (req) => {
   const { page, limit, skip } = getPagination(req);
-  const { kycLevel, kycVerified } = req.query;
+  const { kycLevel, kycVerified, name, email } = req.query;
   const query = {};
+
+  const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  if (name !== undefined) {
+    if (typeof name !== 'string' || !name.trim()) {
+      const error = new Error('Invalid name');
+      error.statusCode = 400;
+      throw error;
+    }
+    const namePattern = new RegExp(escapeRegex(name.trim()), 'i');
+    query.$or = [
+      { first_name: namePattern },
+      { last_name: namePattern },
+      { middle_name: namePattern },
+      { BusinessName: namePattern },
+    ];
+  }
+
+  if (email !== undefined) {
+    if (typeof email !== 'string' || !email.trim()) {
+      const error = new Error('Invalid email');
+      error.statusCode = 400;
+      throw error;
+    }
+    query.email = new RegExp(escapeRegex(email.trim()), 'i');
+  }
 
   if (kycLevel !== undefined) {
     const parsedLevel = parseInt(kycLevel, 10);
@@ -173,6 +233,7 @@ const getAllProviders = async (req) => {
 
 const getAllUsers = async (req) => {
   const { page, limit, skip } = getPagination(req);
+  const query = getNameEmailQuery(req.query);
 
   const [result] = await Buyer.aggregate([
     { $addFields: { userType: 'buyer' } },
@@ -186,6 +247,7 @@ const getAllUsers = async (req) => {
         ],
       },
     },
+    { $match: query },
     { $sort: { createdAt: -1, _id: -1 } },
     {
       $facet: {
