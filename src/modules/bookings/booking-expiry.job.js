@@ -5,6 +5,8 @@ const { notifyBookingExpiry } = require("./booking-expiry.notification");
 const notificationService = require("../../services/notification.service");
 const { getScheduledStartAt } = require("./booking-scheduling.service");
 
+const START_JOB_OVERDUE_GRACE_MS = 15 * 60 * 1000;
+
 const expireBookings = async (filter, status, now) => {
   const expiredBookings = [];
 
@@ -72,11 +74,11 @@ const expireOverdueBookings = async (now = new Date()) => {
 const processScheduledBookings = async (now = new Date()) => {
   const bookings = await Booking.find({
     scheduleType: "scheduled",
-    status: "paid_escrow_scheduled",
+    status: { $in: ["paid_escrow_scheduled", "paid_escrow"] },
     $or: [{ providerId: { $ne: null } }, { businessId: { $ne: null } }],
   })
     .select(
-      "scheduleType scheduleDate scheduledTime startDate endDate providerId businessId assignedStaff serviceType subCategory serviceDetails.serviceName scheduledReminder10SentAt scheduledReminder5SentAt",
+      "scheduleType scheduleDate scheduledTime startDate endDate userId providerId businessId assignedStaff serviceType subCategory serviceDetails.serviceName scheduledReminder10SentAt scheduledReminder5SentAt",
     )
     .lean();
 
@@ -89,11 +91,72 @@ const processScheduledBookings = async (now = new Date()) => {
 
     if (scheduledStart <= now) {
       const updated = await Booking.findOneAndUpdate(
-        { _id: booking._id, status: "paid_escrow_scheduled" },
-        { $set: { status: "paid_escrow" } },
+        { _id: booking._id, status: booking.status },
+        { $set: { status: "start_job_pending" } },
         { new: true },
       );
-      if (updated) activated += 1;
+      if (updated) {
+        activated += 1;
+        const serviceName =
+          booking.subCategory ||
+          booking.serviceDetails?.serviceName ||
+          booking.serviceType ||
+          "service";
+        const notificationTasks = [
+          notificationService.notifyUser(booking.userId, {
+            type: "booking_status_updated",
+            title: "Scheduled booking start time",
+            message: `Your ${serviceName} booking is due to start now.`,
+            bookingId: booking._id,
+            scheduledStartAt: scheduledStart,
+          }),
+        ];
+
+        if (booking.businessId) {
+          notificationTasks.push(
+            notificationService.notifyBusiness(booking.businessId, {
+              type: "booking_status_updated",
+              title: "Scheduled booking start time",
+              message: `The ${serviceName} booking is due to start now.`,
+              bookingId: booking._id,
+              scheduledStartAt: scheduledStart,
+            }),
+          );
+          for (const assignment of booking.assignedStaff || []) {
+            if (!assignment.provider) continue;
+            notificationTasks.push(
+              notificationService.notifyProvider(assignment.provider, {
+                type: "booking_status_updated",
+                title: "Scheduled booking start time",
+                message: `Your assigned ${serviceName} booking is due to start now.`,
+                bookingId: booking._id,
+                businessId: booking.businessId,
+                scheduledStartAt: scheduledStart,
+              }),
+            );
+          }
+        } else if (booking.providerId) {
+          notificationTasks.push(
+            notificationService.notifyProvider(booking.providerId, {
+              type: "booking_status_updated",
+              title: "Scheduled booking start time",
+              message: `Your ${serviceName} booking is due to start now.`,
+              bookingId: booking._id,
+              scheduledStartAt: scheduledStart,
+            }),
+          );
+        }
+
+        const notificationResults = await Promise.allSettled(notificationTasks);
+        notificationResults.forEach((result) => {
+          if (result.status === "rejected") {
+            console.error(
+              `Scheduled start notification failed for booking ${booking._id}:`,
+              result.reason,
+            );
+          }
+        });
+      }
       continue;
     }
 
@@ -124,7 +187,7 @@ const processScheduledBookings = async (now = new Date()) => {
       const claimed = await Booking.findOneAndUpdate(
         {
           _id: booking._id,
-          status: "paid_escrow_scheduled",
+          status: { $in: ["paid_escrow_scheduled", "paid_escrow"] },
           [reminder.field]: null,
         },
         { $set: { [reminder.field]: now } },
@@ -196,10 +259,6 @@ const processScheduledBookings = async (now = new Date()) => {
         await Promise.all(notificationTasks);
         remindersSent += 1;
       } catch (error) {
-        await Booking.updateOne(
-          { _id: booking._id },
-          { $set: { [reminder.field]: null } },
-        );
         console.error(
           `Scheduled reminder failed for booking ${booking._id}:`,
           error.message,
@@ -208,7 +267,102 @@ const processScheduledBookings = async (now = new Date()) => {
     }
   }
 
-  return { activated, remindersSent };
+  const overdueBookings = await Booking.find({
+    scheduleType: "scheduled",
+    status: "start_job_pending",
+    startJobOverdueNotifiedAt: null,
+    $or: [{ providerId: { $ne: null } }, { businessId: { $ne: null } }],
+  })
+    .select(
+      "scheduleType scheduleDate scheduledTime startDate userId providerId businessId assignedStaff serviceType subCategory serviceDetails.serviceName",
+    )
+    .lean();
+
+  let overdueEscalations = 0;
+  for (const booking of overdueBookings) {
+    const scheduledStart = getScheduledStartAt(booking);
+    if (
+      booking.status !== "start_job_pending" ||
+      !scheduledStart ||
+      now.getTime() - scheduledStart.getTime() < START_JOB_OVERDUE_GRACE_MS
+    ) {
+      continue;
+    }
+
+    const claimed = await Booking.findOneAndUpdate(
+      {
+        _id: booking._id,
+        status: "start_job_pending",
+        startJobOverdueNotifiedAt: null,
+      },
+      { $set: { startJobOverdueNotifiedAt: now } },
+      { new: true },
+    );
+    if (!claimed) continue;
+
+    overdueEscalations += 1;
+    const serviceName =
+      booking.subCategory ||
+      booking.serviceDetails?.serviceName ||
+      booking.serviceType ||
+      "service";
+    const notificationTasks = [
+      notificationService.notifyUser(booking.userId, {
+        type: "booking_status_updated",
+        title: "Scheduled booking is delayed",
+        message: `Your ${serviceName} provider has not started the booking 15 minutes after the scheduled time.`,
+        bookingId: booking._id,
+        scheduledStartAt: scheduledStart,
+      }),
+    ];
+
+    if (booking.businessId) {
+      notificationTasks.push(
+        notificationService.notifyBusiness(booking.businessId, {
+          type: "booking_status_updated",
+          title: "Scheduled booking is overdue",
+          message: `The ${serviceName} booking is 15 minutes past its scheduled start time and has not been started.`,
+          bookingId: booking._id,
+          scheduledStartAt: scheduledStart,
+        }),
+      );
+      for (const assignment of booking.assignedStaff || []) {
+        if (!assignment.provider) continue;
+        notificationTasks.push(
+          notificationService.notifyProvider(assignment.provider, {
+            type: "booking_status_updated",
+            title: "Scheduled booking is overdue",
+            message: `Your assigned ${serviceName} booking is 15 minutes past its scheduled start time. Start the job or resolve the booking.`,
+            bookingId: booking._id,
+            businessId: booking.businessId,
+            scheduledStartAt: scheduledStart,
+          }),
+        );
+      }
+    } else if (booking.providerId) {
+      notificationTasks.push(
+        notificationService.notifyProvider(booking.providerId, {
+          type: "booking_status_updated",
+          title: "Scheduled booking is overdue",
+          message: `Your ${serviceName} booking is 15 minutes past its scheduled start time. Start the job or resolve the booking.`,
+          bookingId: booking._id,
+          scheduledStartAt: scheduledStart,
+        }),
+      );
+    }
+
+    const notificationResults = await Promise.allSettled(notificationTasks);
+    notificationResults.forEach((result) => {
+      if (result.status === "rejected") {
+        console.error(
+          `Overdue start notification failed for booking ${booking._id}:`,
+          result.reason,
+        );
+      }
+    });
+  }
+
+  return { activated, remindersSent, overdueEscalations };
 };
 
 const runBookingExpiryJob = async () => {
@@ -221,10 +375,11 @@ const runBookingExpiryJob = async () => {
       expiryResult.acceptanceExpired ||
       expiryResult.paymentExpired ||
       scheduledResult.activated ||
-      scheduledResult.remindersSent
+      scheduledResult.remindersSent ||
+      scheduledResult.overdueEscalations
     ) {
       console.log(
-        `Booking job: ${expiryResult.acceptanceExpired} acceptance expired, ${expiryResult.paymentExpired} payment expired, ${scheduledResult.activated} scheduled activated, ${scheduledResult.remindersSent} reminders sent.`,
+        `Booking job: ${expiryResult.acceptanceExpired} acceptance expired, ${expiryResult.paymentExpired} payment expired, ${scheduledResult.activated} scheduled starts pending, ${scheduledResult.remindersSent} reminders sent, ${scheduledResult.overdueEscalations} overdue start escalations sent.`,
       );
     }
   } catch (error) {
