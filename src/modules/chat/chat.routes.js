@@ -19,7 +19,7 @@ const authMiddleware = require("../../../middleware/authMiddleware");
  *           example: "507f1f77bcf86cd799439012"
  *         senderModel:
  *           type: string
- *           enum: [User, Buyer, Provider]
+ *           enum: [User, Buyer, Provider, Business]
  *           example: "Provider"
  *         message:
  *           type: string
@@ -58,6 +58,11 @@ const authMiddleware = require("../../../middleware/authMiddleware");
  *     Chat:
  *       type: object
  *       properties:
+ *         contextType:
+ *           type: string
+ *           enum: [booking, productOrder]
+ *         orderId:
+ *           type: string
  *         _id:
  *           type: string
  *         bookingId:
@@ -127,7 +132,7 @@ const authMiddleware = require("../../../middleware/authMiddleware");
  *           type: string
  *           enum: [all, active, inactive]
  *           default: all
- *         description: Filter chats by booking status bucket
+ *         description: Filter chats by booking status bucket; product-order chats are active while the order is eligible.
  *     responses:
  *       200:
  *         description: Chats retrieved successfully
@@ -171,6 +176,61 @@ const authMiddleware = require("../../../middleware/authMiddleware");
  *                   example: "Failed to fetch chats"
  */
 router.get("/", authMiddleware, chatController.getUserChats);
+
+/**
+ * @swagger
+ * /api/v1/chats/orders/{orderId}/messages:
+ *   get:
+ *     summary: Get messages for a paid product order
+ *     description: Available to the order buyer and seller while status is paid, processing, shipped, ready_for_pickup, or delivered.
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Product-order messages
+ *       403:
+ *         description: Order status or participant does not allow access
+ */
+router.get(
+  "/orders/:orderId/messages",
+  authMiddleware,
+  chatController.getProductOrderMessages,
+);
+/**
+ * @swagger
+ * /api/v1/chats/orders/{orderId}/messages:
+ *   post:
+ *     summary: Send a message about a paid product order
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Message sent
+ *       403:
+ *         description: Order status or participant does not allow access
+ */
+router.post(
+  "/orders/:orderId/messages",
+  authMiddleware,
+  chatController.sendProductOrderMessage,
+);
+router.patch(
+  "/orders/:orderId/read",
+  authMiddleware,
+  chatController.markProductOrderMessagesAsRead,
+);
 
 /**
  * @swagger

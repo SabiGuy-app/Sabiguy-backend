@@ -4,6 +4,13 @@ const router = require("express").Router();
 const Call = require("./Call.model");
 const notificationService = require("../../services/notification.service");
 
+const getCallContextFilter = (contextType, contextId) => ({
+  bookingId: contextId,
+  ...(contextType === "productOrder"
+    ? { contextType }
+    : { $or: [{ contextType: "booking" }, { contextType: { $exists: false } }] }),
+});
+
 /**
  * @swagger
  * tags:
@@ -59,18 +66,33 @@ router.get("/ice-servers", authMiddleware, async (req, res) => {
 // Mobile fallback: fetch the WebRTC offer after accepting the FCM incoming-call alert.
 router.get("/pending", authMiddleware, async (req, res) => {
   try {
-    const { bookingId } = req.query;
-    if (!bookingId) return res.status(400).json({ message: "bookingId is required" });
+    const { bookingId, orderId } = req.query;
+    const contextType = orderId ? "productOrder" : "booking";
+    const contextId = orderId || bookingId;
+    if (!contextId) {
+      return res.status(400).json({ message: "bookingId or orderId is required" });
+    }
     const chatService = require("../chat/chat.service");
     try {
-      await chatService.canAccessChat(bookingId, req.user.id);
+      if (contextType === "productOrder") {
+        await chatService.canAccessProductOrderChat(
+          orderId,
+          req.user.id,
+          req.user.role,
+        );
+      } else {
+        await chatService.canAccessChat(bookingId, req.user.id);
+      }
     } catch (error) {
-      if (error.message === "Booking not found") {
+      if (
+        error.message === "Booking not found" ||
+        error.message === "Product order not found"
+      ) {
         return res.status(404).json({ message: error.message });
       }
       if (
-        error.message.startsWith("Chat not available for booking status:") ||
-        error.message === "You are not authorized to access this chat"
+        error.message.startsWith("Chat not available for") ||
+        error.message.startsWith("You are not authorized to access")
       ) {
         return res.status(403).json({ message: error.message });
       }
@@ -78,7 +100,7 @@ router.get("/pending", authMiddleware, async (req, res) => {
     }
 
     const call = await Call.findOne({
-      bookingId,
+      ...getCallContextFilter(contextType, contextId),
       receiverId: req.user.id,
       receiverType: req.user.role,
       status: "ringing",
@@ -90,7 +112,9 @@ router.get("/pending", authMiddleware, async (req, res) => {
       return res.status(410).json({ message: "Call has expired" });
     }
     return res.json({
-      bookingId: call.bookingId,
+      ...(contextType === "productOrder"
+        ? { orderId: call.bookingId }
+        : { bookingId: call.bookingId }),
       callerId: call.callerId,
       callerType: call.callerType,
       callerName: call.callerName,
@@ -106,22 +130,53 @@ router.get("/pending", authMiddleware, async (req, res) => {
 
 router.post("/reject", authMiddleware, async (req, res) => {
   try {
-    const { bookingId } = req.body;
-    if (!bookingId) return res.status(400).json({ message: "bookingId is required" });
+    const { bookingId, orderId } = req.body;
+    const contextType = orderId ? "productOrder" : "booking";
+    const contextId = orderId || bookingId;
+    if (!contextId) {
+      return res.status(400).json({ message: "bookingId or orderId is required" });
+    }
+    const chatService = require("../chat/chat.service");
+    if (contextType === "productOrder") {
+      await chatService.canAccessProductOrderChat(
+        orderId,
+        req.user.id,
+        req.user.role,
+      );
+    } else {
+      await chatService.canAccessChat(bookingId, req.user.id);
+    }
     const call = await Call.findOneAndUpdate(
-      { bookingId, receiverId: req.user.id, receiverType: req.user.role, status: "ringing", expiresAt: { $gt: new Date() } },
+      { ...getCallContextFilter(contextType, contextId), receiverId: req.user.id, receiverType: req.user.role, status: "ringing", expiresAt: { $gt: new Date() } },
       { $set: { status: "rejected" } },
       { new: true },
     );
     if (!call) return res.status(404).json({ message: "No ringing call found" });
     notificationService.io?.to(`${call.callerType}:${call.callerId}`).emit("call:rejected", {
-      bookingId: call.bookingId,
+      ...(contextType === "productOrder"
+        ? { orderId: call.bookingId }
+        : { bookingId: call.bookingId }),
       rejectedBy: call.receiverId,
     });
-    return res.json({ message: "Call rejected", bookingId: call.bookingId });
+    return res.json({
+      message: "Call rejected",
+      ...(contextType === "productOrder"
+        ? { orderId: call.bookingId }
+        : { bookingId: call.bookingId }),
+    });
   } catch (error) {
     console.error("Reject call error:", error.message);
-    return res.status(500).json({ message: "Failed to reject call" });
+    const statusCode =
+      error.message === "Product order not found" ||
+      error.message === "Booking not found"
+        ? 404
+        : error.message.startsWith("Chat not available for") ||
+            error.message.startsWith("You are not authorized to access")
+          ? 403
+          : 500;
+    return res.status(statusCode).json({
+      message: statusCode === 500 ? "Failed to reject call" : error.message,
+    });
   }
 });
 
