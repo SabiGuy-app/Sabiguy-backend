@@ -3,6 +3,19 @@
 const Chat = require("./chat.model");
 const notificationService = require("../../services/notification.service");
 const Booking = require("../bookings/Bookings.model.js");
+const ProductOrder = require("../products/productOrder.model");
+
+const PRODUCT_ORDER_CHAT_STATUSES = new Set([
+  "paid",
+  "processing",
+  "shipped",
+  "ready_for_pickup",
+  "delivered",
+]);
+const bookingChatFilter = (bookingId) => ({
+  bookingId,
+  $or: [{ contextType: "booking" }, { contextType: { $exists: false } }],
+});
 
 const ACTIVE_BOOKING_STATUSES = new Set([
   "paid_escrow",
@@ -68,7 +81,10 @@ class ChatService {
     const normalizedCategory = this.normalizeStatusCategory(category);
 
     if (normalizedCategory === "active") {
-      return ACTIVE_BOOKING_STATUSES.has(normalizedStatus);
+      return (
+        ACTIVE_BOOKING_STATUSES.has(normalizedStatus) ||
+        PRODUCT_ORDER_CHAT_STATUSES.has(normalizedStatus)
+      );
     }
 
     if (normalizedCategory === "inactive") {
@@ -116,6 +132,231 @@ class ChatService {
     }
   }
 
+  async canAccessProductOrderChat(orderId, userId, userRole) {
+    const order = await ProductOrder.findById(orderId);
+    if (!order) {
+      throw new Error("Product order not found");
+    }
+
+    const isBuyer =
+      userRole === "buyer" && String(order.buyer) === String(userId);
+    const isSeller =
+      (order.sellerModel === "Provider" && userRole === "provider") ||
+      (order.sellerModel === "Business" && userRole === "businessOwner");
+    const isAuthorizedSeller =
+      isSeller && String(order.seller) === String(userId);
+
+    if (!isBuyer && !isAuthorizedSeller) {
+      throw new Error(
+        "You are not authorized to access this product order chat",
+      );
+    }
+
+    if (!PRODUCT_ORDER_CHAT_STATUSES.has(order.status)) {
+      throw new Error(
+        `Chat not available for product order status: ${order.status}`,
+      );
+    }
+
+    return {
+      allowed: true,
+      order,
+      isCustomer: isBuyer,
+      isSeller: isAuthorizedSeller,
+    };
+  }
+
+  async getOrCreateProductOrderChat(orderId, userId, userRole) {
+    const { order } = await this.canAccessProductOrderChat(
+      orderId,
+      userId,
+      userRole,
+    );
+    let chat = await Chat.findOne({
+      contextType: "productOrder",
+      productOrderId: orderId,
+    });
+
+    if (!chat) {
+      const populatedOrder = await ProductOrder.findById(orderId)
+        .populate("buyer", "fullName profilePicture email")
+        .populate("seller", "fullName BusinessName profilePicture email");
+      const sellerModel =
+        populatedOrder.sellerModel === "Business" ? "Business" : "Provider";
+      const seller = populatedOrder.seller;
+      const sellerName =
+        seller.fullName || seller.BusinessName || seller.email || "Seller";
+      const buyer = populatedOrder.buyer;
+
+      try {
+        chat = await Chat.create({
+          // Keep the legacy required unique key populated for existing chat indexes.
+          bookingId: order._id,
+          contextType: "productOrder",
+          productOrderId: order._id,
+          participants: [
+            {
+              userId: buyer._id,
+              userModel: "Buyer",
+              name: buyer.fullName,
+              avatar: buyer.profilePicture,
+            },
+            {
+              userId: seller._id,
+              userModel: sellerModel,
+              name: sellerName,
+              avatar: seller.profilePicture,
+            },
+          ],
+        });
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+        chat = await Chat.findOne({
+          contextType: "productOrder",
+          productOrderId: orderId,
+        });
+        if (!chat) throw error;
+      }
+    }
+
+    return chat;
+  }
+
+  async sendProductOrderMessage(
+    orderId,
+    senderId,
+    senderModel,
+    messageData,
+  ) {
+    if (!["Buyer", "Provider", "Business"].includes(senderModel)) {
+      throw new Error("You are not authorized to access this product order chat");
+    }
+    const userRole =
+      senderModel === "Provider"
+        ? "provider"
+        : senderModel === "Business"
+          ? "businessOwner"
+          : "buyer";
+    await this.canAccessProductOrderChat(orderId, senderId, userRole);
+    const chat = await this.getOrCreateProductOrderChat(
+      orderId,
+      senderId,
+      userRole,
+    );
+    const { message, messageType = "text", attachments = [] } = messageData;
+
+    chat.messages.push({
+      senderId,
+      senderModel,
+      message,
+      messageType,
+      attachments,
+      readBy: [{ userId: senderId, readAt: new Date() }],
+    });
+    chat.lastMessage = { text: message, senderId, timestamp: new Date() };
+    await chat.save();
+
+    const savedMessage = chat.messages[chat.messages.length - 1];
+    const receiver = chat.participants.find(
+      (participant) => String(participant.userId) !== String(senderId),
+    );
+    const sender = chat.participants.find(
+      (participant) => String(participant.userId) === String(senderId),
+    );
+    if (receiver) {
+      await notificationService.sendNotification(
+        receiver.userId,
+        receiver.userModel,
+        {
+          type: "new_message",
+          title: "💬 New Message",
+          message: `${sender?.name || "User"}: ${message.substring(0, 50)}${message.length > 50 ? "..." : ""}`,
+          productOrderId: orderId,
+          chatId: chat._id,
+          data: {
+            messageId: savedMessage._id,
+            senderId,
+            senderName: sender?.name,
+            productOrderId: orderId,
+          },
+        },
+      );
+    }
+
+    return { chat, message: savedMessage };
+  }
+
+  async getProductOrderMessages(orderId, userId, userRole, options = {}) {
+    const { order } = await this.canAccessProductOrderChat(
+      orderId,
+      userId,
+      userRole,
+    );
+    const { page = 1, limit = 50 } = options;
+    const chat = await Chat.findOne({
+      contextType: "productOrder",
+      productOrderId: orderId,
+    });
+    if (!chat) {
+      return {
+        messages: [],
+        pagination: { page, limit, total: 0, pages: 0 },
+        participants: [],
+        productOrderId: orderId,
+        orderStatus: order.status,
+        chatAvailable: false,
+      };
+    }
+
+    const totalMessages = chat.messages.length;
+    const skip = (page - 1) * limit;
+    return {
+      messages: chat.messages
+        .slice(Math.max(0, totalMessages - skip - limit), totalMessages - skip)
+        .reverse(),
+      pagination: {
+        page,
+        limit,
+        total: totalMessages,
+        pages: Math.ceil(totalMessages / limit),
+      },
+      participants: chat.participants,
+      productOrderId: order._id,
+      orderStatus: order.status,
+      chatAvailable: true,
+    };
+  }
+
+  async markProductOrderMessagesAsRead(orderId, userId, userRole) {
+    await this.canAccessProductOrderChat(orderId, userId, userRole);
+    const chat = await Chat.findOne({
+      contextType: "productOrder",
+      productOrderId: orderId,
+    });
+    if (!chat) {
+      throw new Error("Chat not found");
+    }
+
+    let updated = false;
+    chat.messages.forEach((message) => {
+      if (
+        !message.readBy.some((read) => String(read.userId) === String(userId))
+      ) {
+        message.readBy.push({ userId, readAt: new Date() });
+        updated = true;
+      }
+    });
+    const participant = chat.participants.find(
+      (entry) => String(entry.userId) === String(userId),
+    );
+    if (participant) {
+      participant.lastReadAt = new Date();
+      updated = true;
+    }
+    if (updated) await chat.save();
+    return chat;
+  }
+
   async canSendMessage(bookingId, userId) {
     const access = await this.canAccessChat(bookingId, userId);
     const bookingStatus = this.normalizeBookingStatus(access.booking.status);
@@ -141,7 +382,7 @@ class ChatService {
       }
 
       // Check if chat already exists
-      let chat = await Chat.findOne({ bookingId });
+      let chat = await Chat.findOne(bookingChatFilter(bookingId));
 
       if (!chat) {
         // Only create chat if provider has been assigned
@@ -167,6 +408,7 @@ class ChatService {
 
         chat = await Chat.create({
           bookingId,
+          contextType: "booking",
           participants,
         });
 
@@ -278,7 +520,7 @@ class ChatService {
         };
       }
 
-      const chat = await Chat.findOne({ bookingId });
+      const chat = await Chat.findOne(bookingChatFilter(bookingId));
 
       if (!chat) {
         // Return empty chat if it doesn't exist yet
@@ -325,7 +567,7 @@ class ChatService {
     try {
       await this.canAccessChat(bookingId, userId);
 
-      const chat = await Chat.findOne({ bookingId });
+      const chat = await Chat.findOne(bookingChatFilter(bookingId));
 
       if (!chat) {
         throw new Error("Chat not found");
@@ -372,19 +614,58 @@ class ChatService {
         "participants.userId": userId,
         status: "active",
       })
-        .populate("bookingId", "serviceType status subCategory")
         .populate({
           path: "participants.userId",
           select: "fullName profilePicture email avatar", // ✅ Add the fields you need
         })
         .sort({ "lastMessage.timestamp": -1 })
         .lean();
+      const bookingIds = chats
+        .filter((chat) => chat.contextType !== "productOrder")
+        .map((chat) => chat.bookingId);
+      const bookings = bookingIds.length
+        ? await Booking.find({ _id: { $in: bookingIds } })
+            .select("serviceType status subCategory")
+            .lean()
+        : [];
+      const bookingById = new Map(
+        bookings.map((booking) => [String(booking._id), booking]),
+      );
+      chats.forEach((chat) => {
+        if (chat.contextType !== "productOrder") {
+          chat.bookingId =
+            bookingById.get(String(chat.bookingId)) || null;
+        }
+      });
+      const productOrderIds = chats
+        .filter((chat) => chat.contextType === "productOrder" && chat.productOrderId)
+        .map((chat) => chat.productOrderId);
+      const productOrders = productOrderIds.length
+        ? await ProductOrder.find({ _id: { $in: productOrderIds } })
+            .populate("seller", "fullName BusinessName profilePicture email")
+            .select("orderNumber status items fulfillmentType seller sellerModel")
+            .lean()
+        : [];
+      const productOrderById = new Map(
+        productOrders.map((order) => [String(order._id), order]),
+      );
 
       // Add unread count for each chat
       const chatsWithUnread = chats
         .filter((chat) => {
-          const bookingStatus = chat.bookingId?.status;
-          return this.isChatInStatusCategory(bookingStatus, statusCategory);
+          const contextStatus =
+            chat.contextType === "productOrder"
+              ? productOrderById.get(String(chat.productOrderId))?.status
+              : chat.bookingId?.status;
+          if (
+            chat.contextType === "productOrder" &&
+            !PRODUCT_ORDER_CHAT_STATUSES.has(
+              this.normalizeBookingStatus(contextStatus),
+            )
+          ) {
+            return false;
+          }
+          return this.isChatInStatusCategory(contextStatus, statusCategory);
         })
         .map((chat) => {
           const unreadCount = chat.messages.filter((msg) => {
@@ -400,6 +681,14 @@ class ChatService {
 
           return {
             ...chat,
+            ...(chat.contextType === "productOrder"
+              ? {
+                  orderId: chat.productOrderId,
+                  productOrder: productOrderById.get(
+                    String(chat.productOrderId),
+                  ),
+                }
+              : {}),
             unreadCount,
             otherParticipant,
             lastMessageTime: chat.lastMessage?.timestamp,

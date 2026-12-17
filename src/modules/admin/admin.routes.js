@@ -251,8 +251,8 @@ router.delete(
  * @swagger
  * /api/v1/admin/bookings/{bookingId}/payment/verify:
  *   patch:
- *     summary: Manually verify a booking payment
- *     description: Re-runs Paystack verification and moves the booking to paid_escrow when the charge is already successful in Paystack but the app did not reconcile it.
+ *     summary: Verify and reconcile a booking payment
+ *     description: Verifies the payment with Paystack and reconciles the booking and escrow, including bookings that expired before verification completed.
  *     tags: [Admins]
  *     security:
  *       - bearerAuth: []
@@ -277,13 +277,9 @@ router.delete(
  *                 type: string
  *                 example: "PAY_1784037255021_JDTLLA"
  *                 description: Optional Paystack transaction reference
- *               force:
- *                 type: boolean
- *                 example: false
- *                 description: Set to true only after you have confirmed the charge in Paystack dashboard and the verify API cannot resolve it
  *     responses:
  *       200:
- *         description: Payment verified successfully
+ *         description: Payment verified with Paystack and booking reconciled to paid escrow
  *       403:
  *         description: Admin access required
  *       404:

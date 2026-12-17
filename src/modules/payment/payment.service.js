@@ -470,8 +470,9 @@ class paymentService {
 
   // Verify payment
 
-  async verifyPayment(reference) {
+  async verifyPayment(reference, options = {}) {
     try {
+      const { allowExpired = false, expectedBookingId } = options;
       const transaction = await Transaction.findOne({
         reference,
         type: "payment",
@@ -481,7 +482,36 @@ class paymentService {
         throw new Error("Transaction not found");
       }
 
-      if (transaction.status === "completed") {
+      if (
+        expectedBookingId &&
+        String(transaction.bookingId) !== String(expectedBookingId)
+      ) {
+        throw new Error("Payment reference does not belong to this booking");
+      }
+
+      const bookingBeforeVerify = await Booking.findById(transaction.bookingId);
+      if (!bookingBeforeVerify) {
+        throw new Error("Booking not found");
+      }
+
+      const recoverableStatuses = [
+        "expired",
+        "provider_selected",
+        "provider_accepted",
+        "payment_pending",
+        "paid_escrow",
+        "paid_escrow_scheduled",
+      ];
+      if (
+        allowExpired &&
+        !recoverableStatuses.includes(bookingBeforeVerify.status)
+      ) {
+        throw new Error(
+          `Cannot reconcile payment for booking with status ${bookingBeforeVerify.status}`,
+        );
+      }
+
+      if (transaction.status === "completed" && !allowExpired) {
         return {
           success: true,
           message: "Payment already verified",
@@ -490,8 +520,16 @@ class paymentService {
         };
       }
 
-      const bookingBeforeVerify = await Booking.findById(transaction.bookingId);
-      await this.enforcePaymentWindow(bookingBeforeVerify);
+      if (
+        transaction.status !== "pending" &&
+        transaction.status !== "completed"
+      ) {
+        throw new Error(`Cannot verify payment with status ${transaction.status}`);
+      }
+
+      if (!allowExpired) {
+        await this.enforcePaymentWindow(bookingBeforeVerify);
+      }
 
       const paystackResponse = await axios.get(
         `${this.paystackBaseURL}/transaction/verify/${reference}`,
@@ -514,56 +552,108 @@ class paymentService {
         );
       }
 
-      const updatedTransaction = await Transaction.findOneAndUpdate(
-        { _id: transaction._id, status: "pending" },
-        {
-          status: "completed",
-          paystackResponse: paymentData,
-          paidAt: new Date(),
-        },
-        { new: true },
-      );
-      if (!updatedTransaction) {
-        return {
-          success: true,
-          message: "Payment already processed by another request",
-        };
+      if (paymentData.reference && paymentData.reference !== reference) {
+        throw new Error("Paystack returned a different payment reference");
       }
 
-      // Update booking - Move money to escrow
+      const expectedAmountInMinorUnits = Math.round(
+        Number(transaction.amount) * 100,
+      );
+      if (
+        !Number.isSafeInteger(expectedAmountInMinorUnits) ||
+        Number(paymentData.amount) !== expectedAmountInMinorUnits
+      ) {
+        throw new Error("Paystack payment amount does not match the booking");
+      }
+      if (String(paymentData.currency).toUpperCase() !== "NGN") {
+        throw new Error("Paystack payment currency does not match NGN");
+      }
+
+      const paidAt = paymentData.paid_at
+        ? new Date(paymentData.paid_at)
+        : new Date();
+      if (Number.isNaN(paidAt.getTime())) {
+        throw new Error("Paystack returned an invalid payment date");
+      }
+
+      let updatedTransaction = transaction;
+      if (transaction.status === "pending") {
+        updatedTransaction = await Transaction.findOneAndUpdate(
+          { _id: transaction._id, status: "pending" },
+          {
+            $set: {
+              status: "completed",
+              "gateway.response": paymentData,
+              paidAt,
+              completedAt: paidAt,
+            },
+          },
+          { new: true },
+        );
+
+        if (!updatedTransaction) {
+          updatedTransaction = await Transaction.findById(transaction._id);
+          if (updatedTransaction?.status !== "completed") {
+            throw new Error("Payment verification is already in progress");
+          }
+        }
+      }
+
+      const alreadyPaidStatus = [
+        "paid_escrow",
+        "paid_escrow_scheduled",
+      ].includes(bookingBeforeVerify.status);
+      const paymentWasAlreadyHeld =
+        alreadyPaidStatus || bookingBeforeVerify.payment?.escrowStatus === "held";
       const booking = await Booking.findByIdAndUpdate(
         updatedTransaction.bookingId,
         {
-          status: getPaidBookingStatus(bookingBeforeVerify),
-          "payment.escrowStatus": "held",
-          "payment.paidAt": new Date(),
-          "payment.escrowAmount":
-            transaction.breakdown?.totalAmount ?? transaction.amount ?? 0,
-          paymentDeadlineAt: null,
+          $set: {
+            status: alreadyPaidStatus
+              ? bookingBeforeVerify.status
+              : getPaidBookingStatus(bookingBeforeVerify),
+            "payment.escrowStatus": "held",
+            "payment.paidAt": paidAt,
+            "payment.escrowAmount":
+              transaction.breakdown?.totalAmount ?? transaction.amount ?? 0,
+            paymentDeadlineAt: null,
+          },
+          $unset: {
+            expiredAt: 1,
+            cancellationReason: 1,
+            cancelledBy: 1,
+            cancelledByModel: 1,
+          },
         },
         { new: true },
       )
         .populate("userId", "fullName email")
         .populate("providerId", "userId");
 
-      if (booking?.payment?.discount?.applied) {
+      if (!booking) {
+        throw new Error("Booking not found while reconciling payment");
+      }
+
+      if (!paymentWasAlreadyHeld && booking?.payment?.discount?.applied) {
         await Buyer.findByIdAndUpdate(booking.userId._id, {
           $inc: { firstRideDiscountUsed: 1 },
           $set: { isNewUser: false },
         });
-      } else {
+      } else if (!paymentWasAlreadyHeld) {
         await Buyer.findByIdAndUpdate(booking.userId._id, {
           $set: { isNewUser: false },
         });
       }
 
-      await WalletService.recordPayment(
-        updatedTransaction.from.userId,
-        updatedTransaction.to.userId,
-        booking._id,
-        updatedTransaction.breakdown,
-        notificationService,
-      );
+      if (!updatedTransaction.to?.walletId) {
+        await WalletService.recordPayment(
+          updatedTransaction.from.userId,
+          updatedTransaction.to.userId,
+          booking._id,
+          updatedTransaction.breakdown,
+          notificationService,
+        );
+      }
 
       // Notify provider that payment is Your payment is secured. Agreed price: NGN4,300. Service fee: NGN0. Total amount: NGN4,300.
 
