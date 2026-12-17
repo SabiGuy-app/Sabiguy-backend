@@ -40,6 +40,29 @@ const ELIGIBLE_ACTIVE_STATUSES = [
   "expired",
   "declined",
 ]; // Bookings that count towards provider activity
+
+const buildSearchRegexes = (search) => {
+  const compactSearch = String(search || "").trim().replace(/\s+/g, "");
+  if (!compactSearch) return [];
+
+  const terms = new Set([compactSearch]);
+  if (compactSearch.endsWith("er") && compactSearch.length >= 6) {
+    const stem = compactSearch.slice(0, -2);
+    terms.add(`${stem}ing`);
+    // Photographer and photography share the "photograph" stem.
+    if (compactSearch.endsWith("grapher")) terms.add(`${stem}y`);
+  } else if (compactSearch.endsWith("ing") && compactSearch.length >= 7) {
+    const stem = compactSearch.slice(0, -3);
+    terms.add(`${stem}er`);
+  } else if (compactSearch.endsWith("graphy")) {
+    terms.add(`${compactSearch.slice(0, -1)}er`);
+  }
+
+  return [...terms].map((term) => {
+    const escapedTerm = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(escapedTerm.split("").join("[\\s_-]*"), "i");
+  });
+};
 const DELETABLE_BOOKING_STATUSES = [
   "pending_providers",
   "awaiting_provider_acceptance",
@@ -1460,6 +1483,28 @@ class BookingController {
         );
       }, 0);
 
+      if (!isBusinessBooking) {
+        const scheduleConflict = await findProviderScheduleConflict(
+          providerId,
+          {
+            scheduleType: "scheduled",
+            scheduleDate,
+            scheduledTime: String(time).trim(),
+            estimatedDuration: {
+              value: durationMinutes,
+              unit: "minutes",
+            },
+          },
+        );
+        if (scheduleConflict) {
+          return res.status(409).json({
+            success: false,
+            message: "This provider already has a booking during that time",
+            conflictingBookingId: scheduleConflict._id,
+          });
+        }
+      }
+
       const booking = await Booking.create({
         userId: req.user.id,
         providerId: isBusinessBooking ? null : providerId,
@@ -1851,22 +1896,7 @@ class BookingController {
       const businessNameRegex = normalizedBusinessName
         ? new RegExp(escapeRegex(normalizedBusinessName), "i")
         : null;
-      const compactSearch = normalizedSearch.replace(/\s+/g, "");
-      const searchTerms = compactSearch ? [compactSearch] : [];
-      if (compactSearch.endsWith("er") && compactSearch.length >= 6) {
-        searchTerms.push(`${compactSearch.slice(0, -2)}ing`);
-      } else if (compactSearch.endsWith("ing") && compactSearch.length >= 7) {
-        searchTerms.push(`${compactSearch.slice(0, -3)}er`);
-      }
-      const searchRegexes = searchTerms.map(
-        (term) =>
-          new RegExp(
-            Array.from(term, (character) => escapeRegex(character)).join(
-              "[\\s_-]*",
-            ),
-            "i",
-          ),
-      );
+      const searchRegexes = buildSearchRegexes(normalizedSearch);
 
       const productMatches = searchRegexes.length
         ? await Product.find({
@@ -2234,12 +2264,7 @@ class BookingController {
       // Free-text search: partial, case-insensitive, OR across names and
       // services. ANDed onto the rest of the query (which may have its own $or).
       const normalizedSearch = search ? String(search).trim() : null;
-      const searchRegex = normalizedSearch
-        ? new RegExp(
-            normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-            "i",
-          )
-        : null;
+      const searchRegexes = buildSearchRegexes(normalizedSearch);
       // When searching providers and businesses together, don't surface a
       // provider as an independent option while they're clocked in as staff.
       // Their business remains discoverable through the business results.
@@ -2305,16 +2330,16 @@ class BookingController {
         ...(businessNameRegex ? { BusinessName: businessNameRegex } : {}),
         ...providerServiceQuery,
       };
-      const providerQuery = searchRegex
+      const providerQuery = searchRegexes.length
         ? {
             $and: [
               baseQuery,
               {
-                $or: [
-                  { fullName: searchRegex },
-                  { BusinessName: searchRegex },
-                  { "service.serviceName": searchRegex },
-                ],
+                $or: searchRegexes.flatMap((regex) => [
+                  { fullName: regex },
+                  { BusinessName: regex },
+                  { "service.serviceName": regex },
+                ]),
               },
             ],
           }
@@ -2417,17 +2442,17 @@ class BookingController {
               distanceField: "distanceFromPickup",
               maxDistance: radiusKm * 1000,
               spherical: true,
-              query: searchRegex
+              query: searchRegexes.length
                 ? {
                     $and: [
                       businessQuery,
                       {
-                        $or: [
-                          { BusinessName: searchRegex },
-                          { fullName: searchRegex },
-                          { "service.serviceName": searchRegex },
-                          { businessCategory: searchRegex },
-                        ],
+                        $or: searchRegexes.flatMap((regex) => [
+                          { BusinessName: regex },
+                          { fullName: regex },
+                          { "service.serviceName": regex },
+                          { businessCategory: regex },
+                        ]),
                       },
                     ],
                   }

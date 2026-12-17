@@ -14,6 +14,7 @@ const turnService = require("./modules/call/call.service");
 const Call = require("./modules/call/Call.model");
 const Buyer = require("../models/ServiceUser");
 const Provider = require("../models/ServiceProvider");
+const Business = require("./modules/business/business.model");
 const {
   startBookingExpiryJob,
 } = require("./modules/bookings/booking-expiry.job");
@@ -172,6 +173,44 @@ io.on("connection", (socket) => {
     userType: socket.userType,
   });
 
+  const getConversationContext = (data = {}) => {
+    const orderId = data.orderId || data.productOrderId;
+    return orderId
+      ? { contextType: "productOrder", contextId: orderId, orderId }
+      : { contextType: "booking", contextId: data.bookingId, bookingId: data.bookingId };
+  };
+  const getCallContextFilter = (contextType, contextId) => ({
+    bookingId: contextId,
+    ...(contextType === "productOrder"
+      ? { contextType }
+      : { $or: [{ contextType: "booking" }, { contextType: { $exists: false } }] }),
+  });
+  const getSocketUserModel = () =>
+    socket.userType === "provider"
+      ? "Provider"
+      : socket.userType === "businessOwner"
+        ? "Business"
+        : "Buyer";
+  const authorizeOrderParticipant = (orderId) =>
+    require("./modules/chat/chat.service").canAccessProductOrderChat(
+      orderId,
+      socket.userId,
+      socket.userType,
+    );
+  const authorizeOrderCallPeer = async (data) => {
+    const { orderId } = getConversationContext(data);
+    const access = await authorizeOrderParticipant(orderId);
+    return access.isCustomer
+      ? {
+          id: access.order.seller,
+          type:
+            access.order.sellerModel === "Business"
+              ? "businessOwner"
+              : "provider",
+        }
+      : { id: access.order.buyer, type: "buyer" };
+  };
+
   socket.on("update_location", async (data) => {
     try {
       if (socket.userType === "businessOwner") {
@@ -228,16 +267,20 @@ io.on("connection", (socket) => {
 
   socket.on("join_chat", async (data) => {
     try {
-      const { bookingId } = data;
+      const { contextType, contextId, bookingId, orderId } =
+        getConversationContext(data);
       const chatService = require("./modules/chat/chat.service");
-      const access = await chatService.canAccessChat(bookingId, socket.userId);
+      const access =
+        contextType === "productOrder"
+          ? await authorizeOrderParticipant(orderId)
+          : await chatService.canAccessChat(bookingId, socket.userId);
       if (!access.allowed) {
         socket.emit("error", {
-          message: "Cannot access this chat - booking not in progress",
+          message: "Cannot access this chat",
         });
         return;
       }
-      const chatRoom = `booking:${bookingId}`;
+      const chatRoom = `${contextType === "productOrder" ? "productOrder" : "booking"}:${contextId}`;
       socket.join(chatRoom);
       console.log(
         `💬 ${socket.userType} ${socket.userId} joined chat: ${chatRoom}`,
@@ -245,10 +288,10 @@ io.on("connection", (socket) => {
       socket.to(chatRoom).emit("user_joined_chat", {
         userId: socket.userId,
         userType: socket.userType,
-        bookingId,
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
       });
       socket.emit("chat_joined", {
-        bookingId,
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
         room: chatRoom,
         chatAvailable: true,
       });
@@ -260,18 +303,29 @@ io.on("connection", (socket) => {
 
   socket.on("send_message", async (data) => {
     try {
-      const { bookingId, message, messageType, attachments } = data;
+      const { contextType, contextId, bookingId, orderId } =
+        getConversationContext(data);
+      if (!contextId) throw new Error("bookingId or orderId is required");
+      const { message, messageType, attachments } = data;
       const chatService = require("./modules/chat/chat.service");
-      const userModel = socket.userType === "provider" ? "Provider" : "Buyer";
-      const result = await chatService.sendMessage(
-        bookingId,
-        socket.userId,
-        userModel,
-        { message, messageType, attachments },
-      );
-      const chatRoom = `booking:${bookingId}`;
+      const userModel = getSocketUserModel();
+      const result =
+        contextType === "productOrder"
+          ? await chatService.sendProductOrderMessage(
+              orderId,
+              socket.userId,
+              userModel,
+              { message, messageType, attachments },
+            )
+          : await chatService.sendMessage(
+              bookingId,
+              socket.userId,
+              userModel,
+              { message, messageType, attachments },
+            );
+      const chatRoom = `${contextType === "productOrder" ? "productOrder" : "booking"}:${contextId}`;
       io.to(chatRoom).emit("new_message", {
-        bookingId,
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
         message: result.message,
         sender: {
           id: socket.userId,
@@ -286,24 +340,49 @@ io.on("connection", (socket) => {
   });
 
   socket.on("typing", (data) => {
-    const { bookingId, isTyping } = data;
-    const chatRoom = `booking:${bookingId}`;
-    socket.to(chatRoom).emit("user_typing", {
-      userId: socket.userId,
-      userType: socket.userType,
-      isTyping,
-    });
+    void (async () => {
+      try {
+        const { contextType, contextId, bookingId, orderId } =
+          getConversationContext(data);
+        if (contextType === "productOrder") {
+          await authorizeOrderParticipant(orderId);
+        } else {
+          await require("./modules/chat/chat.service").canAccessChat(
+            bookingId,
+            socket.userId,
+          );
+        }
+        const chatRoom = `${contextType === "productOrder" ? "productOrder" : "booking"}:${contextId}`;
+        socket.to(chatRoom).emit("user_typing", {
+          userId: socket.userId,
+          userType: socket.userType,
+          isTyping: data.isTyping,
+          ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+        });
+      } catch (error) {
+        socket.emit("error", { message: error.message });
+      }
+    })();
   });
 
   socket.on("mark_read", async (data) => {
     try {
-      const { bookingId } = data;
+      const { contextType, contextId, bookingId, orderId } =
+        getConversationContext(data);
       const chatService = require("./modules/chat/chat.service");
-      await chatService.markAsRead(bookingId, socket.userId);
-      const chatRoom = `booking:${bookingId}`;
+      if (contextType === "productOrder") {
+        await chatService.markProductOrderMessagesAsRead(
+          orderId,
+          socket.userId,
+          socket.userType,
+        );
+      } else {
+        await chatService.markAsRead(bookingId, socket.userId);
+      }
+      const chatRoom = `${contextType === "productOrder" ? "productOrder" : "booking"}:${contextId}`;
       socket.to(chatRoom).emit("messages_read", {
         userId: socket.userId,
-        bookingId,
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
       });
     } catch (error) {
       console.error("Mark read error:", error);
@@ -321,45 +400,80 @@ io.on("connection", (socket) => {
   });
 
   socket.on("leave_chat", (data) => {
-    const { bookingId } = data;
-    const chatRoom = `booking:${bookingId}`;
+    const { contextType, contextId, bookingId, orderId } =
+      getConversationContext(data);
+    const chatRoom = `${contextType === "productOrder" ? "productOrder" : "booking"}:${contextId}`;
     socket.leave(chatRoom);
     console.log(
       `👋 ${socket.userType} ${socket.userId} left chat: ${chatRoom}`,
     );
     socket.to(chatRoom).emit("user_left_chat", {
       userId: socket.userId,
+      ...(contextType === "productOrder" ? { orderId } : { bookingId }),
     });
   });
 
   // Replace your existing call:initiate and call:offer with this single event
   socket.on(
     "call:initiate",
-    async ({ bookingId, targetId, targetType, offer }) => {
+    async (data) => {
       try {
+        const { targetId, targetType, offer } = data;
+        const { contextType, contextId, bookingId, orderId } =
+          getConversationContext(data);
+        if (!contextId) throw new Error("bookingId or orderId is required");
+
         const chatService = require("./modules/chat/chat.service");
-        const { booking: bookingAccess } = await chatService.canAccessChat(
-          bookingId,
-          socket.userId,
-        );
-        const callerIsBuyer =
-          socket.userType === "buyer" &&
-          String(bookingAccess.userId?._id || bookingAccess.userId) ===
-            String(socket.userId);
-        const callerIsProvider =
-          socket.userType === "provider" &&
-          String(bookingAccess.providerId?._id || bookingAccess.providerId) ===
-            String(socket.userId);
-        const expectedTargetType = callerIsBuyer
-          ? "provider"
-          : callerIsProvider
-            ? "buyer"
-            : null;
-        const expectedTargetId = callerIsBuyer
-          ? bookingAccess.providerId?._id || bookingAccess.providerId
-          : callerIsProvider
-            ? bookingAccess.userId?._id || bookingAccess.userId
-            : null;
+        let callerIsBuyer = false;
+        let callerIsSeller = false;
+        let expectedTargetType;
+        let expectedTargetId;
+        let receiverIsBuyer;
+        let receiverIsSeller;
+
+        if (contextType === "productOrder") {
+          const access = await chatService.canAccessProductOrderChat(
+            orderId,
+            socket.userId,
+            socket.userType,
+          );
+          const { order } = access;
+          callerIsBuyer = access.isCustomer;
+          callerIsSeller = access.isSeller;
+          expectedTargetType = callerIsBuyer
+            ? order.sellerModel === "Business"
+              ? "businessOwner"
+              : "provider"
+            : "buyer";
+          expectedTargetId = callerIsBuyer ? order.seller : order.buyer;
+          receiverIsBuyer = callerIsSeller;
+          receiverIsSeller = callerIsBuyer;
+        } else {
+          const { booking } = await chatService.canAccessChat(
+            bookingId,
+            socket.userId,
+          );
+          callerIsBuyer =
+            socket.userType === "buyer" &&
+            String(booking.userId?._id || booking.userId) ===
+              String(socket.userId);
+          callerIsSeller =
+            socket.userType === "provider" &&
+            String(booking.providerId?._id || booking.providerId) ===
+              String(socket.userId);
+          expectedTargetType = callerIsBuyer
+            ? "provider"
+            : callerIsSeller
+              ? "buyer"
+              : null;
+          expectedTargetId = callerIsBuyer
+            ? booking.providerId?._id || booking.providerId
+            : callerIsSeller
+              ? booking.userId?._id || booking.userId
+              : null;
+          receiverIsBuyer = targetType === "buyer";
+          receiverIsSeller = targetType === "provider";
+        }
 
         if (
           !expectedTargetType ||
@@ -376,44 +490,59 @@ io.on("connection", (socket) => {
 
         // Persist a mobile recovery copy of the offer. The existing socket payload stays unchanged.
         try {
-          const Booking = require("./modules/bookings/Bookings.model");
-          const booking = await Booking.findById(bookingId).select("userId providerId").lean();
-          const receiverIsBuyer = targetType === "buyer" && String(booking?.userId) === String(targetId);
-          const receiverIsProvider = targetType === "provider" && String(booking?.providerId) === String(targetId);
-          if (booking && (callerIsBuyer || callerIsProvider) && (receiverIsBuyer || receiverIsProvider) && offer) {
-            const Caller = callerIsBuyer ? Buyer : Provider;
-            const caller = await Caller.findById(socket.userId).select("fullName firstName lastName").lean();
+          const callerModel =
+            socket.userType === "buyer"
+              ? Buyer
+              : socket.userType === "businessOwner"
+                ? Business
+                : Provider;
+          const caller = await callerModel
+            .findById(socket.userId)
+            .select("fullName firstName lastName BusinessName")
+            .lean();
+          if (offer && (callerIsBuyer || callerIsSeller)) {
             const callerName = caller?.fullName || [caller?.firstName, caller?.lastName].filter(Boolean).join(" ") || "";
+            const displayName = callerName || caller?.BusinessName || "";
             const expiresAt = new Date(Date.now() + 40000);
-            await Call.updateMany({ bookingId, status: "ringing" }, { $set: { status: "cancelled" } });
+            await Call.updateMany(
+              { ...getCallContextFilter(contextType, contextId), status: "ringing" },
+              { $set: { status: "cancelled" } },
+            );
             await Call.create({
-              bookingId,
+              bookingId: contextId,
+              contextType,
               callerId: socket.userId,
               callerType: socket.userType,
-              callerName,
+              callerName: displayName,
               receiverId: targetId,
               receiverType: targetType,
               offer,
               iceServers,
               expiresAt,
             });
-            const recipientModel = receiverIsBuyer ? "Buyer" : "Provider";
+            const recipientModel = receiverIsBuyer
+              ? "Buyer"
+              : receiverIsSeller && targetType === "businessOwner"
+                ? "Business"
+                : "Provider";
             void notificationService.sendIncomingCallPush(targetId, recipientModel, {
               type: "incoming_call",
-              bookingId,
+              ...(contextType === "productOrder"
+                ? { orderId }
+                : { bookingId }),
               callerId: socket.userId,
               callerType: socket.userType,
-              callerName,
+              callerName: displayName,
               timestamp: new Date().toISOString(),
             });
             setTimeout(async () => {
               try {
                 const expiredCall = await Call.findOneAndUpdate(
-                  { bookingId, callerId: socket.userId, receiverId: targetId, status: "ringing", expiresAt: { $lte: new Date() } },
+                  { ...getCallContextFilter(contextType, contextId), callerId: socket.userId, receiverId: targetId, status: "ringing", expiresAt: { $lte: new Date() } },
                   { $set: { status: "expired" } },
                   { new: true },
                 );
-                if (expiredCall) io.to(`${socket.userType}:${socket.userId}`).emit("call:timeout", { bookingId });
+                if (expiredCall) io.to(`${socket.userType}:${socket.userId}`).emit("call:timeout", contextType === "productOrder" ? { orderId } : { bookingId });
               } catch (error) {
                 console.error("Call expiry update error:", error.message);
               }
@@ -425,7 +554,7 @@ io.on("connection", (socket) => {
 
         // Forward everything in one shot — no race condition
         io.to(receiverRoom).emit("call:incoming", {
-          bookingId,
+          ...(contextType === "productOrder" ? { orderId } : { bookingId }),
           callerId: socket.userId,
           callerType: socket.userType,
           iceServers,
@@ -433,10 +562,13 @@ io.on("connection", (socket) => {
         });
 
         // Confirm to caller with ICE servers
-        socket.emit("call:initiated", { bookingId, iceServers });
+        socket.emit("call:initiated", {
+          ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+          iceServers,
+        });
 
         console.log(
-          `📞 Call initiated: ${socket.userId} → ${targetId} [booking: ${bookingId}]`,
+          `📞 Call initiated: ${socket.userId} → ${targetId} [${contextType}: ${contextId}]`,
         );
       } catch (error) {
         console.error("call:initiate error:", error.message);
@@ -448,95 +580,230 @@ io.on("connection", (socket) => {
   // call:offer event no longer needed — remove it
 
   // 2. Receiver answers the call
-  socket.on("call:answer", (data) => {
-    const { bookingId, callerId, callerType, answer } = data;
-    const callerRoom = `${callerType}:${callerId}`;
-    void Call.updateMany({ bookingId, callerId, status: "ringing" }, { $set: { status: "accepted" } }).catch((error) => {
-      console.error("Call acceptance update error:", error.message);
-    });
+  socket.on("call:answer", async (data) => {
+    try {
+      const callerId = data.callerId || data.targetId;
+      const callerType = data.callerType || data.targetType;
+      const { answer } = data;
+      const { contextType, contextId, bookingId, orderId } =
+        getConversationContext(data);
+      if (contextType === "productOrder") {
+        const peer = await authorizeOrderCallPeer(data);
+        const call = await Call.findOne({
+          ...getCallContextFilter(contextType, contextId),
+          receiverId: socket.userId,
+          status: "ringing",
+        });
+        if (
+          String(peer.id) !== String(callerId) ||
+          peer.type !== callerType ||
+          !call ||
+          String(call.callerId) !== String(callerId)
+        ) {
+          throw new Error("You are not authorized to answer this call");
+        }
+      }
+      const callerRoom = `${callerType}:${callerId}`;
+      await Call.updateMany(
+        { ...getCallContextFilter(contextType, contextId), callerId, status: "ringing" },
+        { $set: { status: "accepted" } },
+      );
 
-    io.to(callerRoom).emit("call:answered", {
-      bookingId,
-      answer, // SDP answer from receiver's browser
-      answererId: socket.userId,
-    });
+      io.to(callerRoom).emit("call:answered", {
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+        answer,
+        answererId: socket.userId,
+      });
 
-    console.log(
-      `✅ Call answered: ${socket.userId} → ${callerId} [booking: ${bookingId}]`,
-    );
+      console.log(
+        `✅ Call answered: ${socket.userId} → ${callerId} [${contextType}: ${contextId}]`,
+      );
+    } catch (error) {
+      socket.emit("error", { message: error.message });
+    }
   });
 
   // 3. Exchange ICE candidates (WebRTC handshake)
-  socket.on("call:ice-candidate", (data) => {
-    const { bookingId, targetId, targetType, candidate } = data;
-    const targetRoom = `${targetType}:${targetId}`;
-
-    io.to(targetRoom).emit("call:ice-candidate", {
-      bookingId,
-      candidate, // ICE candidate from browser
-      fromId: socket.userId,
-    });
+  socket.on("call:ice-candidate", async (data) => {
+    try {
+      const { targetId, targetType, candidate } = data;
+      const { contextType, contextId, bookingId, orderId } =
+        getConversationContext(data);
+      if (contextType === "productOrder") {
+        const peer = await authorizeOrderCallPeer(data);
+        if (
+          String(peer.id) !== String(targetId) ||
+          peer.type !== targetType
+        ) {
+          throw new Error("You are not authorized to exchange call media");
+        }
+        const activeCall = await Call.exists({
+          ...getCallContextFilter(contextType, contextId),
+          status: { $in: ["ringing", "accepted"] },
+          $or: [
+            { callerId: socket.userId, receiverId: targetId },
+            { callerId: targetId, receiverId: socket.userId },
+          ],
+        });
+        if (!activeCall) throw new Error("No active call found for this order");
+      }
+      const targetRoom = `${targetType}:${targetId}`;
+      io.to(targetRoom).emit("call:ice-candidate", {
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+        candidate,
+        fromId: socket.userId,
+      });
+    } catch (error) {
+      socket.emit("error", { message: error.message });
+    }
   });
 
   // 4. Receiver rejects the call
-  socket.on("call:reject", (data) => {
-    const { bookingId, callerId, callerType } = data;
-    const callerRoom = `${callerType}:${callerId}`;
-    void Call.updateMany({ bookingId, receiverId: socket.userId, status: "ringing" }, { $set: { status: "rejected" } }).catch((error) => {
-      console.error("Call rejection update error:", error.message);
-    });
+  socket.on("call:reject", async (data) => {
+    try {
+      const { callerId, callerType } = data;
+      const { contextType, contextId, bookingId, orderId } =
+        getConversationContext(data);
+      if (contextType === "productOrder") {
+        const peer = await authorizeOrderCallPeer(data);
+        if (String(peer.id) !== String(callerId) || peer.type !== callerType) {
+          throw new Error("You are not authorized to reject this call");
+        }
+        const ringingCall = await Call.findOne({
+          ...getCallContextFilter(contextType, contextId),
+          callerId,
+          receiverId: socket.userId,
+          status: "ringing",
+        });
+        if (!ringingCall) throw new Error("No ringing call found for this order");
+      }
+      const callerRoom = `${callerType}:${callerId}`;
+      await Call.updateMany(
+        {
+          ...getCallContextFilter(contextType, contextId),
+          receiverId: socket.userId,
+          status: "ringing",
+        },
+        { $set: { status: "rejected" } },
+      );
 
-    io.to(callerRoom).emit("call:rejected", {
-      bookingId,
-      rejectedBy: socket.userId,
-    });
+      io.to(callerRoom).emit("call:rejected", {
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+        rejectedBy: socket.userId,
+      });
 
-    console.log(`❌ Call rejected by ${socket.userId} [booking: ${bookingId}]`);
+      console.log(
+        `❌ Call rejected by ${socket.userId} [${contextType}: ${contextId}]`,
+      );
+    } catch (error) {
+      socket.emit("error", { message: error.message });
+    }
   });
 
   // 5. Either party ends the call
-  socket.on("call:end", (data) => {
-    const { bookingId, targetId, targetType } = data;
-    const targetRoom = `${targetType}:${targetId}`;
+  socket.on("call:end", async (data) => {
+    try {
+      const { targetId, targetType } = data;
+      const { contextType, contextId, bookingId, orderId } =
+        getConversationContext(data);
+      if (contextType === "productOrder") {
+        const peer = await authorizeOrderCallPeer(data);
+        if (
+          String(peer.id) !== String(targetId) ||
+          peer.type !== targetType
+        ) {
+          throw new Error("You are not authorized to end this call");
+        }
+        const activeCall = await Call.exists({
+          ...getCallContextFilter(contextType, contextId),
+          status: { $in: ["ringing", "accepted"] },
+          $or: [
+            { callerId: socket.userId, receiverId: targetId },
+            { callerId: targetId, receiverId: socket.userId },
+          ],
+        });
+        if (!activeCall) throw new Error("No active call found for this order");
+      }
+      const targetRoom = `${targetType}:${targetId}`;
+      io.to(targetRoom).emit("call:ended", {
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+        endedBy: socket.userId,
+      });
 
-    io.to(targetRoom).emit("call:ended", {
-      bookingId,
-      endedBy: socket.userId,
-    });
-
-    void (async () => {
       try {
         const cancelledCall = await Call.findOneAndUpdate(
-          { bookingId, callerId: socket.userId, status: "ringing" },
+          {
+            ...getCallContextFilter(contextType, contextId),
+            callerId: socket.userId,
+            status: "ringing",
+          },
           { $set: { status: "cancelled" } },
           { new: true },
         );
         if (cancelledCall) {
-          await notificationService.sendIncomingCallPush(cancelledCall.receiverId, cancelledCall.receiverType === "buyer" ? "Buyer" : "Provider", {
+          const recipientModel =
+            cancelledCall.receiverType === "buyer"
+              ? "Buyer"
+              : cancelledCall.receiverType === "businessOwner"
+                ? "Business"
+                : "Provider";
+          await notificationService.sendIncomingCallPush(cancelledCall.receiverId, recipientModel, {
             type: "call_cancelled",
-            bookingId,
+            ...(contextType === "productOrder" ? { orderId } : { bookingId }),
             callerId: socket.userId,
             callerType: socket.userType,
             timestamp: new Date().toISOString(),
           });
-          io.to(targetRoom).emit("call:cancelled", { bookingId, cancelledBy: socket.userId });
+          io.to(targetRoom).emit("call:cancelled", {
+            ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+            cancelledBy: socket.userId,
+          });
         }
       } catch (error) {
         console.error("Call cancellation update error:", error.message);
       }
-    })();
 
-    console.log(`📵 Call ended by ${socket.userId} [booking: ${bookingId}]`);
+      console.log(
+        `📵 Call ended by ${socket.userId} [${contextType}: ${contextId}]`,
+      );
+    } catch (error) {
+      socket.emit("error", { message: error.message });
+    }
   });
 
   // Forward SDP answer to caller (rename your existing call:answer)
-  socket.on("call:answer", ({ bookingId, targetId, targetType, answer }) => {
-    io.to(`${targetType}:${targetId}`).emit("call:answer", {
-      bookingId,
-      answer,
-      fromId: socket.userId,
-      fromType: socket.userType,
-    });
+  socket.on("call:answer", async (data) => {
+    try {
+      const targetId = data.targetId || data.callerId;
+      const targetType = data.targetType || data.callerType;
+      const { answer } = data;
+      const { contextType, bookingId, orderId } =
+        getConversationContext(data);
+      if (contextType === "productOrder") {
+        const peer = await authorizeOrderCallPeer(data);
+        if (
+          String(peer.id) !== String(targetId) ||
+          peer.type !== targetType
+        ) {
+          throw new Error("You are not authorized to answer this call");
+        }
+        const incomingCall = await Call.findOne({
+          ...getCallContextFilter(contextType, contextId),
+          callerId: targetId,
+          receiverId: socket.userId,
+          status: { $in: ["ringing", "accepted"] },
+        });
+        if (!incomingCall) throw new Error("No active incoming call found");
+      }
+      io.to(`${targetType}:${targetId}`).emit("call:answer", {
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+        answer,
+        fromId: socket.userId,
+        fromType: socket.userType,
+      });
+    } catch (error) {
+      socket.emit("error", { message: error.message });
+    }
   });
 
   socket.on("disconnect", async () => {

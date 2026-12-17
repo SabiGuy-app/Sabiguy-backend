@@ -477,6 +477,19 @@ class WalletService {
     notificationService = null,
   ) {
     try {
+      const recordedPayment = await Transaction.findOne({
+        bookingId,
+        type: "payment",
+        status: "completed",
+        "to.walletId": { $exists: true, $ne: null },
+      }).select("_id");
+      if (recordedPayment) {
+        return {
+          success: true,
+          alreadyRecorded: true,
+        };
+      }
+
       const normalizedBreakdown = this.normalizePaymentBreakdown(breakdown);
       const booking = await Booking.findById(bookingId).select("businessId");
       if (!booking) throw new Error("Booking not found");

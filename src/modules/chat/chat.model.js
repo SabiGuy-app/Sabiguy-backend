@@ -9,7 +9,7 @@ const messageSchema = new mongoose.Schema({
   senderModel: {
     type: String,
     required: true,
-    enum: ['User', 'Buyer', 'Provider']
+    enum: ['User', 'Buyer', 'Provider', 'Business']
   },
   message: {
     type: String,
@@ -45,7 +45,19 @@ const chatSchema = new mongoose.Schema ({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Booking',
     required: true,
-    unique: true // One chat per booking
+    unique: true // Legacy unique key for one conversation per booking/order.
+  },
+  contextType: {
+    type: String,
+    enum: ['booking', 'productOrder'],
+    default: 'booking',
+    index: true,
+  },
+  productOrderId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'ProductOrder',
+    default: undefined,
+    index: { unique: true, sparse: true },
   },
   participants: [{
     userId: {
@@ -56,7 +68,7 @@ const chatSchema = new mongoose.Schema ({
     userModel: {
       type: String,
       required: true,
-      enum: ['User', 'Buyer', 'Provider']
+      enum: ['User', 'Buyer', 'Provider', 'Business']
     },
     name: String,
     avatar: String,

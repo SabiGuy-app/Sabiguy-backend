@@ -550,7 +550,12 @@ class NotificationService {
   async sendIncomingCallPush(recipientId, recipientModel, data) {
     try {
       if (!this.firebaseInitialized) return;
-      const Model = recipientModel === "Buyer" ? Buyer : Provider;
+      const Model =
+        recipientModel === "Buyer"
+          ? Buyer
+          : recipientModel === "Business"
+            ? Business
+            : Provider;
       const recipient = await Model.findById(recipientId).select("fcmToken");
       if (!recipient?.fcmToken) return;
       await admin.messaging().send({
