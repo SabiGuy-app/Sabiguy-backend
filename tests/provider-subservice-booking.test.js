@@ -136,7 +136,9 @@ test("provider service booking rejects an overlapping scheduled booking", async 
     }),
   });
   Booking.find = (query) => {
-    assert.equal(String(query.providerId), PROVIDER_ID);
+    assert.ok(
+      query.$or.some((condition) => String(condition.providerId) === PROVIDER_ID),
+    );
     assert.ok(query.status.$in.includes("awaiting_provider_acceptance"));
     return {
       select: () => ({

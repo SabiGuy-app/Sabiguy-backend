@@ -1277,7 +1277,11 @@ const startBusinessBooking = async (businessId, bookingId) => {
   const booking = await Booking.findOne({ _id: bookingId, businessId })
     .populate('userId', 'fullName');
   if (!booking) throw new NotFoundError('Booking not found for this business');
-  if (!['paid_escrow', 'paid_escrow_scheduled'].includes(booking.status)) {
+  if (
+    !['paid_escrow', 'paid_escrow_scheduled', 'start_job_pending'].includes(
+      booking.status,
+    )
+  ) {
     throw new ConflictError('Payment must be completed before starting the service');
   }
   if (await hasAvailableStaffForBusinessBooking(booking)) {

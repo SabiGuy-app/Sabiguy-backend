@@ -239,7 +239,7 @@ router.post(
  *         name: status
  *         schema:
  *           type: string
- *           enum: [pending_providers, awaiting_provider_acceptance, provider_selected, provider_accepted, payment_pending, paid_escrow, paid_escrow_scheduled, in_progress, completed, cancelled, user_accepted_completion, funds_released]
+ *           enum: [pending_providers, awaiting_provider_acceptance, provider_selected, provider_accepted, payment_pending, paid_escrow, paid_escrow_scheduled, start_job_pending, in_progress, completed, cancelled, user_accepted_completion, funds_released]
  *         description: Filter by booking status
  *         example: pending_providers
  *       - in: query
@@ -398,7 +398,7 @@ router.post(
  *                             example: https://example.com/avatar.jpg
  *                       status:
  *                         type: string
- *                         enum: [pending_providers, awaiting_provider_acceptance, provider_selected, provider_accepted, payment_pending, paid_escrow, paid_escrow_scheduled, in_progress, completed, cancelled, user_accepted_completion, funds_released]
+ *                         enum: [pending_providers, awaiting_provider_acceptance, provider_selected, provider_accepted, payment_pending, paid_escrow, paid_escrow_scheduled, start_job_pending, in_progress, completed, cancelled, user_accepted_completion, funds_released]
  *                         example: completed
  *                       totalAmount:
  *                         type: number
@@ -512,7 +512,7 @@ router.get("/", authMiddleware, BookingController.getAllBookings);
  *         name: status
  *         schema:
  *           type: string
- *           enum: [pending_providers, provider_selected, payment_pending, paid_escrow, paid_escrow_scheduled, in_progress, completed, cancelled, funds_released]
+ *           enum: [pending_providers, provider_selected, payment_pending, paid_escrow, paid_escrow_scheduled, start_job_pending, in_progress, completed, cancelled, funds_released]
  *         description: Filter by booking status
  *       - in: query
  *         name: page

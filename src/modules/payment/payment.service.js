@@ -168,7 +168,11 @@ class paymentService {
         throw new Error("Unauthorized: This is not your booking");
       }
 
-      if (["paid_escrow", "paid_escrow_scheduled"].includes(booking.status)) {
+      if (
+        ["paid_escrow", "paid_escrow_scheduled", "start_job_pending"].includes(
+          booking.status,
+        )
+      ) {
         throw new Error("Booking already paid for");
       }
 
@@ -501,6 +505,7 @@ class paymentService {
         "payment_pending",
         "paid_escrow",
         "paid_escrow_scheduled",
+        "start_job_pending",
       ];
       if (
         allowExpired &&
@@ -602,6 +607,7 @@ class paymentService {
       const alreadyPaidStatus = [
         "paid_escrow",
         "paid_escrow_scheduled",
+        "start_job_pending",
       ].includes(bookingBeforeVerify.status);
       const paymentWasAlreadyHeld =
         alreadyPaidStatus || bookingBeforeVerify.payment?.escrowStatus === "held";
