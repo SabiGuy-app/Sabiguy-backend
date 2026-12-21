@@ -510,14 +510,19 @@ class NotificationService {
         android: {
           priority: "high",
           notification: {
-            sound: "default",
-            channelId: "bookings",
+            sound:
+              data.type === "new_booking_request" ? "booking_alert" : "default",
+            channelId:
+              data.type === "new_booking_request" ? "booking_alerts" : "bookings",
           },
         },
         apns: {
           payload: {
             aps: {
-              sound: "default",
+              sound:
+                data.type === "new_booking_request"
+                  ? "booking_alert.wav"
+                  : "default",
               badge: 1,
             },
           },
