@@ -20,6 +20,7 @@ const bookingChatFilter = (bookingId) => ({
 const ACTIVE_BOOKING_STATUSES = new Set([
   "paid_escrow",
   "paid_escrow_scheduled",
+  "start_job_pending",
   "provider_accepted",
   "accept_selection",
   "in_progress",
@@ -42,6 +43,7 @@ const CHAT_ACCESS_STATUSES = new Set([
   "pending_payment",
   "paid_escrow",
   "paid_escrow_scheduled",
+  "start_job_pending",
   "arrived_at_pickup",
   "enroute_to_dropoff",
   "arrived_at_dropoff",

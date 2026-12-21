@@ -3200,6 +3200,7 @@ class BookingController {
       const paidStatuses = [
         "paid_escrow",
         "paid_escrow_scheduled",
+        "start_job_pending",
         "in_progress",
         "arrived_at_pickup",
         "enroute_to_dropoff",

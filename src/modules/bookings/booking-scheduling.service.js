@@ -12,7 +12,9 @@ const PROVIDER_BLOCKING_STATUSES = [
   "payment_pending",
   "paid_escrow",
   "paid_escrow_scheduled",
+  "start_job_pending",
   "in_progress",
+  "cancellation_requested",
   "arrived_at_pickup",
   "enroute_to_dropoff",
   "arrived_at_dropoff",
@@ -121,11 +123,8 @@ const findProviderScheduleConflict = async (
   candidateBooking,
   { excludeBookingId } = {},
 ) => {
-  const candidateInterval = getBookingInterval(candidateBooking, providerId);
-  if (!candidateInterval) return null;
-
   const query = {
-    providerId,
+    $or: [{ providerId }, { "assignedStaff.provider": providerId }],
     status: { $in: PROVIDER_BLOCKING_STATUSES },
   };
   if (excludeBookingId || candidateBooking?._id) {
@@ -134,12 +133,40 @@ const findProviderScheduleConflict = async (
 
   const bookings = await Booking.find(query)
     .select(
-      "scheduleType scheduledStartAt scheduleDate scheduledTime startDate endDate bookingDuration estimatedDuration providerDistances estimatedCompletionAt startedAt acceptedAt selectedAt createdAt status",
+      "scheduleType scheduledStartAt scheduleDate scheduledTime startDate endDate bookingDuration estimatedDuration providerDistances estimatedCompletionAt startedAt acceptedAt selectedAt createdAt status cancellationRequest",
     )
     .lean();
 
+  const now = new Date();
+  const pendingStartBooking = bookings.find((booking) => {
+    if (
+      booking.status === "start_job_pending" ||
+      (booking.status === "cancellation_requested" &&
+        booking.cancellationRequest?.previousStatus === "start_job_pending")
+    ) {
+      return true;
+    }
+
+    const scheduledStart = getScheduledStartAt(booking);
+    return (
+      ["paid_escrow_scheduled", "paid_escrow"].includes(booking.status) &&
+      scheduledStart &&
+      scheduledStart <= now
+    );
+  });
+  if (pendingStartBooking) return pendingStartBooking;
+
+  const candidateInterval = getBookingInterval(candidateBooking, providerId);
+  if (!candidateInterval) return null;
+
   return (
     bookings.find((booking) => {
+      if (
+        booking.status === "cancellation_requested" &&
+        booking.cancellationRequest?.previousStatus !== "start_job_pending"
+      ) {
+        return false;
+      }
       const interval = getBookingInterval(booking, providerId);
       return interval && bookingIntervalsOverlap(candidateInterval, interval);
     }) || null

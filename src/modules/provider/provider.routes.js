@@ -1133,7 +1133,7 @@ router.put(
  *         name: status
  *         schema:
  *           type: string
- *           enum: [pending_providers, provider_selected, payment_pending, paid_escrow, in_progress, awaiting_provider_acceptance, completed, cancelled, funds_released]
+ *           enum: [pending_providers, provider_selected, payment_pending, paid_escrow, paid_escrow_scheduled, start_job_pending, in_progress, awaiting_provider_acceptance, completed, cancelled, funds_released]
  *         description: Filter by booking status
  *       - in: query
  *         name: page

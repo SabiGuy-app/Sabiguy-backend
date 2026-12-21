@@ -303,6 +303,7 @@ const bookingSchema = new mongoose.Schema(
         'booking_expired', // No provider accepted within the acceptance window
         'paid_escrow',
         'paid_escrow_scheduled', // Paid and scheduled for later
+        'start_job_pending',
         'provider_accepted',
         'accept_selection',
         'in_progress',
@@ -374,6 +375,7 @@ const bookingSchema = new mongoose.Schema(
     lastNotifiedAt: { type: Date },
     scheduledReminder10SentAt: { type: Date, default: null },
     scheduledReminder5SentAt: { type: Date, default: null },
+    startJobOverdueNotifiedAt: { type: Date, default: null },
 
     // Attachments
     attachments: [String],
