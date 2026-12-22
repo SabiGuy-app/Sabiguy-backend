@@ -217,6 +217,47 @@ router.get("/credits/mine", authMiddleware, controller.getCredits);
 /**
  * @swagger
  * /api/v1/campaigns:
+ *   get:
+ *     summary: List campaigns
+ *     description: Admin-only endpoint. Optionally filter by campaign status.
+ *     tags: [Campaigns]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: status
+ *         schema:
+ *           type: string
+ *           enum: [draft, active, paused, closed]
+ *         description: Filter campaigns by status. Omit to list campaigns in every status.
+ *       - in: query
+ *         name: page
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           default: 1
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 100
+ *           default: 20
+ *     responses:
+ *       200:
+ *         description: Campaign list and pagination information
+ *       400:
+ *         description: Invalid status filter
+ *       401:
+ *         description: Authentication required
+ *       403:
+ *         description: Admin access required
+ */
+router.get("/", authMiddleware, controller.listCampaigns);
+
+/**
+ * @swagger
+ * /api/v1/campaigns:
  *   post:
  *     summary: Create a promotional campaign
  *     description: Requires super admin access through the existing admin role middleware.

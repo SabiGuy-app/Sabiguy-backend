@@ -77,6 +77,39 @@ exports.createCampaign = async (payload) => {
 exports.getCampaignBySlug = (slug) =>
   Campaign.findOne({ slug: String(slug).trim().toLowerCase() }).lean();
 
+exports.listCampaigns = async ({ status, page = 1, limit = 20 } = {}) => {
+  const allowedStatuses = ["draft", "active", "paused", "closed"];
+  const normalizedStatus =
+    typeof status === "string" ? status.trim().toLowerCase() : "";
+  if (normalizedStatus && !allowedStatuses.includes(normalizedStatus)) {
+    throw new CampaignError(
+      `status must be one of: ${allowedStatuses.join(", ")}`,
+    );
+  }
+
+  const pageNumber = Math.max(Number.parseInt(page, 10) || 1, 1);
+  const pageSize = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), 100);
+  const filter = normalizedStatus ? { status: normalizedStatus } : {};
+  const [campaigns, total] = await Promise.all([
+    Campaign.find(filter)
+      .sort({ createdAt: -1 })
+      .skip((pageNumber - 1) * pageSize)
+      .limit(pageSize)
+      .lean(),
+    Campaign.countDocuments(filter),
+  ]);
+
+  return {
+    campaigns,
+    pagination: {
+      page: pageNumber,
+      limit: pageSize,
+      total,
+      totalPages: Math.ceil(total / pageSize),
+    },
+  };
+};
+
 exports.setCampaignStatus = async (campaignId, status) => {
   if (!["draft", "active", "paused", "closed"].includes(status)) {
     throw new CampaignError("Invalid campaign status");

@@ -19,13 +19,18 @@ const createResponse = () => ({
 
 test("addServiceDetails saves multiple priced sub-services under a service", async () => {
   const originalFindById = Provider.findById;
+  const originalFindByIdAndUpdate = Provider.findByIdAndUpdate;
   const provider = {
     kycCompleted: true,
     kycLevel: 4,
     service: [],
-    async save() {},
   };
   Provider.findById = async () => provider;
+  Provider.findByIdAndUpdate = async (providerId, update) => {
+    assert.equal(String(providerId), "provider-id");
+    Object.assign(provider, update.$set);
+    return provider;
+  };
 
   const subServices = [
     {
@@ -78,6 +83,7 @@ test("addServiceDetails saves multiple priced sub-services under a service", asy
     assert.deepEqual(response.body.data.service[0].subServices, subServices);
   } finally {
     Provider.findById = originalFindById;
+    Provider.findByIdAndUpdate = originalFindByIdAndUpdate;
   }
 });
 
