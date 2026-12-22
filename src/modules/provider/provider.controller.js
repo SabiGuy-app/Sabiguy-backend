@@ -431,9 +431,10 @@ class ProviderController {
       }
 
       const wasKycCompleted = Boolean(provider.kycCompleted);
+      const updates = {};
 
       if (service !== undefined) {
-        provider.service = service.map((item = {}) => ({
+        updates.service = service.map((item = {}) => ({
           serviceName: item.serviceName,
           description: item.description,
           duration: item.duration,
@@ -457,22 +458,22 @@ class ProviderController {
       }
 
       if (yearsOfExperience !== undefined) {
-        provider.yearsOfExperience = yearsOfExperience;
+        updates.yearsOfExperience = yearsOfExperience;
       }
 
       if (availableDays !== undefined) {
-        provider.availableDays = availableDays;
+        updates.availableDays = availableDays;
       }
 
       if (businessHours !== undefined) {
-        provider.businessHours = {
+        updates.businessHours = {
           start: businessHours.start,
           end: businessHours.end,
         };
       }
 
       if (servicePlace !== undefined) {
-        provider.servicePlace = servicePlace;
+        updates.servicePlace = servicePlace;
       }
 
       const businessFields = {
@@ -483,22 +484,37 @@ class ProviderController {
 
       Object.entries(businessFields).forEach(([key, value]) => {
         if (value !== undefined) {
-          provider[key] = value;
+          updates[key] = value;
         }
       });
 
       if (workVisuals !== undefined) {
-        provider.workVisuals = workVisuals.map((item = {}) => ({
+        updates.workVisuals = workVisuals.map((item = {}) => ({
           pictures: Array.isArray(item.pictures) ? item.pictures : [],
           videos: Array.isArray(item.videos) ? item.videos : [],
         }));
       }
 
-      provider.kycCompleted = true;
-      provider.kycLevel = Math.max(provider.kycLevel || 0, 4);
+      updates.kycCompleted = true;
 
-      await provider.save();
-      await notifyKycCompleted('provider', provider, wasKycCompleted);
+      const updatedProvider = await Provider.findByIdAndUpdate(
+        req.user.id,
+        {
+          $set: updates,
+          $max: { kycLevel: 4 },
+        },
+        { new: true, runValidators: true },
+      );
+
+      if (!updatedProvider) {
+        return res.status(404).json({ message: 'Provider not found' });
+      }
+
+      await notifyKycCompleted(
+        'provider',
+        updatedProvider,
+        wasKycCompleted,
+      );
 
       return res.status(200).json({
         success: true,
@@ -507,15 +523,15 @@ class ProviderController {
             ? 'Service details updated successfully'
             : 'Service details added successfully',
         data: {
-          service: provider.service,
-          yearsOfExperience: provider.yearsOfExperience,
-          availableDays: provider.availableDays,
-          businessHours: provider.businessHours,
-          servicePlace: provider.servicePlace,
-          businessAddress: provider.BusinessAddress,
-          businessName: provider.BusinessName,
-          cacFile: provider.cacFile,
-          workVisuals: provider.workVisuals,
+          service: updatedProvider.service,
+          yearsOfExperience: updatedProvider.yearsOfExperience,
+          availableDays: updatedProvider.availableDays,
+          businessHours: updatedProvider.businessHours,
+          servicePlace: updatedProvider.servicePlace,
+          businessAddress: updatedProvider.BusinessAddress,
+          businessName: updatedProvider.BusinessName,
+          cacFile: updatedProvider.cacFile,
+          workVisuals: updatedProvider.workVisuals,
         },
       });
     } catch (err) {

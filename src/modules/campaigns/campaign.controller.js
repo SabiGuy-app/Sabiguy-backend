@@ -17,6 +17,15 @@ exports.createCampaign = async (req, res) => {
   }
 };
 
+exports.listCampaigns = async (req, res) => {
+  try {
+    const result = await campaignService.listCampaigns(req.query);
+    return res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 exports.setStatus = async (req, res) => {
   try {
     const campaign = await campaignService.setCampaignStatus(
