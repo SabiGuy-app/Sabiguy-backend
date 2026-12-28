@@ -1,5 +1,9 @@
-const Transaction = require("./transaction.model");
 const mongoose = require("mongoose");
+require("../../../models/ServiceUser");
+require("../../../models/ServiceProvider");
+require("../business/business.model");
+require("./Platform.model");
+const Transaction = require("./transaction.model");
 
 class TransactionController {
   /**
