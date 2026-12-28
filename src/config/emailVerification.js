@@ -498,6 +498,10 @@ const ADMIN_CAMPAIGN_EMAILS = Object.freeze({
     subject: 'Add your services and pricing on SabiGuy',
     template: 'add-services-products-reminder.njk',
   },
+  CustomReminderMail: {
+    subject: 'A message from SabiGuy',
+    template: 'admin-custom-reminder.njk',
+  },
 });
 
 const sendAdminCampaignEmail = async (email, templateName, data = {}) => {
@@ -514,7 +518,16 @@ const sendAdminCampaignEmail = async (email, templateName, data = {}) => {
     year: new Date().getFullYear(),
     ...data,
   });
-  message.sender = { name: 'Queen', email: campaignSenderEmail };
+  const senderDisplayName =
+    typeof data.senderName === 'string' && data.senderName.trim()
+      ? data.senderName.trim()
+      : 'Queen';
+  message.sender = {
+    name: /\s+from\s+sabiguy$/i.test(senderDisplayName)
+      ? senderDisplayName
+      : `${senderDisplayName} from SabiGuy`,
+    email: campaignSenderEmail,
+  };
   const result = await apiInstance.sendTransacEmail(message);
   return { success: true, messageId: result.body.messageId };
 };

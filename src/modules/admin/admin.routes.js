@@ -164,10 +164,21 @@ router.post("/invitations", adminAuthLimiter, authMiddleware, onlyRole("admin"),
  *                       format: email
  *               template:
  *                 type: string
- *                 enum: [NinVerificationMail, CompleteKycMail, AddServicesAndProductsMail]
+ *                 enum: [NinVerificationMail, CompleteKycMail, AddServicesAndProductsMail, CustomReminderMail]
  *               firstName:
  *                 type: string
  *                 example: Ada
+ *               senderName:
+ *                 type: string
+ *                 maxLength: 80
+ *                 description: Required for CustomReminderMail; also used as the sender display name.
+ *                 example: Queen
+ *               body:
+ *                 type: string
+ *                 description: Required for CustomReminderMail. Use 1-4 non-empty lines, each up to 250 characters.
+ *                 example: |-
+ *                   Please add the services you offer and their prices.
+ *                   If applicable, add your products and prices too.
  *     responses:
  *       200:
  *         description: Delivery result for each recipient
@@ -179,6 +190,78 @@ router.post("/invitations", adminAuthLimiter, authMiddleware, onlyRole("admin"),
  *         description: Admin access required
  */
 router.post("/emails/send", adminAuthLimiter, authMiddleware, onlyRole("admin"), AdminController.sendCampaignEmail);
+
+/**
+ * @swagger
+ * /api/v1/admin/emails/send:
+ *   get:
+ *     summary: List email sends made through the admin email endpoint
+ *     tags: [Admins]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: page
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 100
+ *       - in: query
+ *         name: email
+ *         schema:
+ *           type: string
+ *           format: email
+ *       - in: query
+ *         name: template
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: status
+ *         schema:
+ *           type: string
+ *           enum: [pending, sent, failed]
+ *     responses:
+ *       200:
+ *         description: Paginated email send history
+ *       401:
+ *         description: Authentication required
+ *       403:
+ *         description: Admin access required
+ */
+router.get("/emails/send", adminAuthLimiter, authMiddleware, onlyRole("admin"), AdminController.getCampaignEmailLogs);
+
+/**
+ * @swagger
+ * /api/v1/admin/emails/{emailLogId}:
+ *   get:
+ *     summary: Get details for one admin email send
+ *     tags: [Admins]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: emailLogId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Email send details
+ *       400:
+ *         description: Invalid history record ID
+ *       401:
+ *         description: Authentication required
+ *       403:
+ *         description: Admin access required
+ *       404:
+ *         description: History record not found
+ */
+router.get("/emails/:emailLogId", adminAuthLimiter, authMiddleware, onlyRole("admin"), AdminController.getCampaignEmailLog);
 
 /**
  * @swagger
