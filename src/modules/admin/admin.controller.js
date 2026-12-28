@@ -13,6 +13,7 @@ const Transaction = require('../transactions/transaction.model');
 const notificationService = require('../../services/notification.service');
 const paymentService = require('../payment/payment.service');
 const DeletedAccount = require('./deletedAccount.model');
+const AdminEmailLog = require('./adminEmailLog.model');
 const { archiveDeletedAccount } = require('./deletedAccount.service');
 const {
   findUserByEmailAcrossDb,
@@ -227,7 +228,13 @@ class AdminController {
 
   async sendCampaignEmail(req, res) {
     try {
-      const { emails, template: requestedTemplate, firstName } = req.body || {};
+      const {
+        emails,
+        template: requestedTemplate,
+        firstName,
+        senderName,
+        body,
+      } = req.body || {};
       const template =
         typeof requestedTemplate === 'string'
           ? Object.keys(ADMIN_CAMPAIGN_EMAILS).find(
@@ -258,16 +265,76 @@ class AdminController {
         });
       }
 
+      let bodyLines;
+      if (template === 'CustomReminderMail') {
+        if (
+          typeof senderName !== 'string' ||
+          !senderName.trim() ||
+          senderName.trim().length > 80 ||
+          typeof body !== 'string'
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: 'CustomReminderMail requires senderName (1-80 characters) and body',
+          });
+        }
+        bodyLines = body.trim().split(/\r?\n/);
+        if (
+          bodyLines.length < 1 ||
+          bodyLines.length > 4 ||
+          bodyLines.some((line) => !line.trim() || line.trim().length > 250)
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: 'body must contain 1-4 non-empty lines, with no line longer than 250 characters',
+          });
+        }
+        bodyLines = bodyLines.map((line) => line.trim());
+      }
+
       const uniqueRecipients = [
         ...new Set(recipients.map((email) => email.trim().toLowerCase())),
       ];
+      const normalizedFirstName =
+        typeof firstName === 'string' && firstName.trim()
+          ? firstName.trim()
+          : 'there';
+      const normalizedSenderName =
+        template === 'CustomReminderMail' ? senderName.trim() : 'Queen';
+      const logRecords = await AdminEmailLog.insertMany(
+        uniqueRecipients.map((recipientEmail) => ({
+          recipientEmail,
+          template,
+          subject: ADMIN_CAMPAIGN_EMAILS[template].subject,
+          senderName: normalizedSenderName,
+          firstName: normalizedFirstName,
+          body: bodyLines ? bodyLines.join('\n') : '',
+          status: 'pending',
+          sentBy: req.user.id,
+        })),
+      );
       const results = await Promise.allSettled(
-        uniqueRecipients.map((email) =>
-          sendAdminCampaignEmail(email, template, {
-            firstName:
-              typeof firstName === 'string' ? firstName.trim() : 'there',
-          }),
-        ),
+        uniqueRecipients.map(async (email, index) => {
+          try {
+            const result = await sendAdminCampaignEmail(email, template, {
+              firstName: normalizedFirstName,
+            ...(template === 'CustomReminderMail'
+              ? { senderName: normalizedSenderName, bodyLines }
+              : {}),
+            });
+            await AdminEmailLog.updateOne(
+              { _id: logRecords[index]._id },
+              { $set: { status: 'sent', messageId: result.messageId, error: null } },
+            );
+            return result;
+          } catch (error) {
+            await AdminEmailLog.updateOne(
+              { _id: logRecords[index]._id },
+              { $set: { status: 'failed', error: error.message || 'Email delivery failed' } },
+            );
+            throw error;
+          }
+        }),
       );
       const sent = results.filter(
         (result) => result.status === 'fulfilled',
@@ -276,6 +343,7 @@ class AdminController {
         success: sent === results.length,
         message: `Email sent to ${sent} of ${results.length} recipients`,
         data: results.map((result, index) => ({
+          logId: logRecords[index]._id,
           email: uniqueRecipients[index],
           success: result.status === 'fulfilled',
           ...(result.status === 'fulfilled'
@@ -288,6 +356,72 @@ class AdminController {
       return res
         .status(500)
         .json({ success: false, message: 'Unable to send email' });
+    }
+  }
+
+  async getCampaignEmailLogs(req, res) {
+    try {
+      const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 25));
+      const filter = {};
+      if (req.query.email) filter.recipientEmail = String(req.query.email).trim().toLowerCase();
+      if (req.query.template) {
+        const template = Object.keys(ADMIN_CAMPAIGN_EMAILS).find(
+          (name) => name.toLowerCase() === String(req.query.template).trim().toLowerCase(),
+        );
+        if (!template) {
+          return res.status(400).json({
+            success: false,
+            message: 'Unsupported email template',
+            allowedTemplates: Object.keys(ADMIN_CAMPAIGN_EMAILS),
+          });
+        }
+        filter.template = template;
+      }
+      if (req.query.status) {
+        if (!['pending', 'sent', 'failed'].includes(String(req.query.status))) {
+          return res.status(400).json({ success: false, message: 'status must be pending, sent, or failed' });
+        }
+        filter.status = String(req.query.status);
+      }
+
+      const [items, total] = await Promise.all([
+        AdminEmailLog.find(filter)
+          .sort({ createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .populate('sentBy', 'fullName email')
+          .lean(),
+        AdminEmailLog.countDocuments(filter),
+      ]);
+      return res.status(200).json({
+        success: true,
+        count: items.length,
+        total,
+        page,
+        limit,
+        pages: Math.ceil(total / limit) || 1,
+        data: items,
+      });
+    } catch (error) {
+      console.error('Get admin email logs error:', error);
+      return res.status(500).json({ success: false, message: 'Unable to fetch sent email history' });
+    }
+  }
+
+  async getCampaignEmailLog(req, res) {
+    try {
+      const item = await AdminEmailLog.findById(req.params.emailLogId)
+        .populate('sentBy', 'fullName email')
+        .lean();
+      if (!item) return res.status(404).json({ success: false, message: 'Email history record not found' });
+      return res.status(200).json({ success: true, data: item });
+    } catch (error) {
+      if (error.name === 'CastError') {
+        return res.status(400).json({ success: false, message: 'Invalid email history ID' });
+      }
+      console.error('Get admin email log error:', error);
+      return res.status(500).json({ success: false, message: 'Unable to fetch email history record' });
     }
   }
 
