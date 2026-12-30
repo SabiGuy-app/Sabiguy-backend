@@ -351,8 +351,8 @@ router.post("/withdraw-fund", authMiddleware, paymentController.withdrawToBank);
  * @swagger
  * /api/v1/payment/refund:
  *   post:
- *     summary: Refund payment to user
- *     description: Returns money from escrow to user (when booking is cancelled before completion)
+ *     summary: Refund payment to user (admin only)
+ *     description: Admin-only route. Returns money from escrow to user when a booking is cancelled before completion.
  *     tags: [Payment]
  *     security:
  *       - bearerAuth: []
@@ -396,7 +396,12 @@ router.post("/withdraw-fund", authMiddleware, paymentController.withdrawToBank);
  *       500:
  *         description: Refund failed
  */
-router.post("/refund", authMiddleware, paymentController.refundPayment);
+router.post(
+  "/refund",
+  authMiddleware,
+  onlyRole("admin"),
+  paymentController.refundPayment,
+);
 
 /**
  * @swagger
