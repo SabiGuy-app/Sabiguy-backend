@@ -1,11 +1,13 @@
 const axios = require("axios");
 const crypto = require("crypto");
+const mongoose = require("mongoose");
 const Booking = require("../bookings/Bookings.model.js");
 const Provider = require("../../../models/ServiceProvider.js");
 const Business = require("../business/business.model.js");
 const Buyer = require("../../../models/ServiceUser.js");
 const notificationService = require("../../services/notification.service.js");
 const Transaction = require("../transactions/transaction.model.js");
+const Wallet = require("../wallet/Wallet.model.js");
 const WalletService = require("../wallet/wallet.service.js");
 const {
   AdminWalletFundingService,
@@ -693,124 +695,203 @@ class paymentService {
   }
 
   async releaseEscrow(bookingId, userId) {
+    const session = await mongoose.startSession();
+    let settlement;
+    let notificationDetails;
+
     try {
-      const booking = await Booking.findById(bookingId)
-        .populate("userId", "email firstName")
-        .populate("providerId");
+      await session.withTransaction(async () => {
+        settlement = null;
+        notificationDetails = null;
 
-      if (!booking) {
-        throw new Error("Booking not found");
-      }
+        const booking = await Booking.findById(bookingId)
+          .populate("userId", "email firstName")
+          .populate("providerId")
+          .session(session);
 
-      if (booking.userId._id.toString() !== userId.toString()) {
-        throw new Error("Unauthorized: Only the buyer can release escrow");
-      }
-      if (booking.status === "funds_released") {
-        return {
-          success: true,
-          message: "Payment already released from escrow",
-        };
-      }
-      if (booking.status !== "user_accepted_completion") {
-        throw new Error(
-          "Booking completion must be accepted before releasing payment",
+        if (!booking) throw new Error("Booking not found");
+        if (booking.userId._id.toString() !== userId.toString()) {
+          throw new Error("Unauthorized: Only the buyer can release escrow");
+        }
+
+        if (
+          booking.status === "funds_released" ||
+          booking.payment.escrowStatus === "released"
+        ) {
+          settlement = {
+            success: true,
+            message: "Payment already released from escrow",
+          };
+          return;
+        }
+        if (booking.status !== "user_accepted_completion") {
+          throw new Error(
+            "Booking completion must be accepted before releasing payment",
+          );
+        }
+        if (booking.payment.escrowStatus !== "held") {
+          settlement = {
+            success: true,
+            message: "No funds in escrow or already released",
+          };
+          return;
+        }
+
+        const ownerModel = booking.businessId ? "Business" : "Provider";
+        const ownerId = booking.businessId || booking.providerId?._id;
+        if (!ownerId) throw new Error("Booking payout recipient is missing");
+        const recipient = ownerModel === "Business"
+          ? await Business.findById(ownerId).session(session)
+          : await Provider.findById(ownerId).session(session);
+        if (!recipient) throw new Error(`${ownerModel} payout recipient missing`);
+
+        const providerPayout =
+          booking.driverReceives ??
+          booking.payment?.providerReceives ??
+          booking.providerReceives;
+        const commission = booking.providerCommission;
+        if (
+          !Number.isFinite(providerPayout) ||
+          providerPayout <= 0 ||
+          !Number.isFinite(commission) ||
+          commission < 0
+        ) {
+          throw new Error("Missing or invalid pricing breakdown on booking");
+        }
+
+        const escrowPayment = await Transaction.findOne({
+          bookingId: booking._id,
+          type: "payment",
+          status: "completed",
+          "to.walletId": { $exists: true, $ne: null },
+        }).session(session);
+        const recordedEscrowAmount = Number(
+          escrowPayment?.breakdown?.providerReceives,
         );
-      }
+        if (
+          !escrowPayment ||
+          String(escrowPayment.to.userId) !== String(ownerId) ||
+          escrowPayment.to.userModel !== ownerModel ||
+          !Number.isFinite(recordedEscrowAmount) ||
+          Math.abs(recordedEscrowAmount - providerPayout) > 0.01
+        ) {
+          throw new Error(
+            "Verified escrow funds for this booking are not recorded",
+          );
+        }
 
-      if (booking.payment.escrowStatus !== "held") {
-        return {
-          success: true,
-          message: "No funds in escrow or already released",
-        };
-      }
+        const existingRelease = await Transaction.findOne({
+          bookingId: booking._id,
+          type: "escrow_release",
+          status: "completed",
+        }).session(session);
 
-      const ownerModel = booking.businessId ? "Business" : "Provider";
-      const ownerId = booking.businessId || booking.providerId?._id;
-      if (!ownerId) throw new Error("Booking payout recipient is missing");
-      const recipient = ownerModel === "Business"
-        ? await Business.findById(ownerId)
-        : await Provider.findById(ownerId);
-      if (!recipient) throw new Error(`${ownerModel} payout recipient missing`);
-
-      const providerPayout =
-        booking.driverReceives ??
-        booking.payment?.providerReceives ??
-        booking.providerReceives;
-      const commission = booking.providerCommission;
-
-      if (!Number.isFinite(providerPayout) || !Number.isFinite(commission)) {
-        throw new Error("Missing pricing breakdown on booking");
-      }
-
-      if (commission > 0) {
-        await WalletService.recordPlatformFee(
-          commission,
-          booking._id,
-          "commission",
+        const releasedAt = new Date();
+        const claimedBooking = await Booking.findOneAndUpdate(
+          {
+            _id: booking._id,
+            status: "user_accepted_completion",
+            "payment.escrowStatus": "held",
+          },
+          {
+            $set: {
+              status: "funds_released",
+              "payment.escrowStatus": "released",
+              "payment.releasedAt": releasedAt,
+            },
+          },
+          { new: true, session },
         );
-      }
+        if (!claimedBooking) {
+          throw new Error(
+            "Escrow release is already in progress or the booking state changed",
+          );
+        }
 
-      // Check if escrow release transaction already exists to prevent duplicates
-      const existingTx = await Transaction.findOne({
-        bookingId: booking._id,
-        type: "escrow_release",
-        status: "completed",
+        if (commission > 0) {
+          await WalletService.recordPlatformFee(
+            commission,
+            booking._id,
+            "commission",
+            session,
+          );
+        }
+
+        let escrowTransaction = existingRelease;
+        if (!existingRelease) {
+          const release = await WalletService.releaseEscrow(
+            ownerId,
+            providerPayout,
+            booking._id,
+            null,
+            ownerModel,
+            session,
+          );
+          escrowTransaction = release.transaction;
+          console.log("✅ Escrow release transaction created and wallet updated");
+        }
+
+        booking.status = "funds_released";
+        booking.payment.escrowStatus = "released";
+        booking.payment.releasedAt = releasedAt;
+        settlement = {
+          success: true,
+          message:
+            ownerModel === "Business"
+              ? "Payment released to business wallet"
+              : "Payment released to provider wallet",
+          amount: providerPayout,
+          transaction: escrowTransaction,
+        };
+        if (!existingRelease) {
+          notificationDetails = {
+            ownerId,
+            ownerModel,
+            providerId: booking.providerId?._id,
+            bookingId: booking._id,
+            providerPayout,
+          };
+        }
       });
 
-      let escrowTransaction = existingTx;
-      if (!existingTx) {
-        // Move funds from pending to available in the booking recipient's wallet.
-        escrowTransaction = await WalletService.releaseEscrow(
-          ownerId,
-          providerPayout,
-          booking._id,
-          notificationService,
-          ownerModel,
-        );
-        console.log("✅ Escrow release transaction created and wallet updated");
+      if (!settlement) {
+        throw new Error("Escrow release did not complete");
       }
-      console.log(`✅ Escrow released to ${ownerModel} wallet`);
 
-      // Update booking
-      booking.payment.escrowStatus = "released";
-      booking.payment.releasedAt = new Date();
-      booking.status = "funds_released";
-      await booking.save();
-      console.log("✅ Booking updated to funds_released");
-
-      // Notify the payout recipient.
-      try {
-        if (ownerModel === "Business") {
-          await notificationService.notifyBusiness(ownerId, {
-            type: "funds_released",
-            title: "Booking Payment Released",
-            message: `₦${providerPayout.toLocaleString()} has been added to your business wallet for booking #${booking._id}`,
-            bookingId: booking._id,
-          });
-        } else if (booking.providerId) {
-          await notificationService.notifyProvider(booking.providerId._id, {
-            type: "funds_released",
-            title: "💰 Payment Released",
-            message: `₦${providerPayout.toLocaleString()} has been added to your wallet for booking #${booking._id}`,
-            bookingId: booking._id,
-          });
+      if (notificationDetails) {
+        try {
+          if (notificationDetails.ownerModel === "Business") {
+            await notificationService.notifyBusiness(
+              notificationDetails.ownerId,
+              {
+                type: "funds_released",
+                title: "Booking Payment Released",
+                message: `₦${notificationDetails.providerPayout.toLocaleString()} has been added to your business wallet for booking #${notificationDetails.bookingId}`,
+                bookingId: notificationDetails.bookingId,
+              },
+            );
+          } else if (notificationDetails.providerId) {
+            await notificationService.notifyProvider(
+              notificationDetails.providerId,
+              {
+                type: "funds_released",
+                title: "💰 Payment Released",
+                message: `₦${notificationDetails.providerPayout.toLocaleString()} has been added to your wallet for booking #${notificationDetails.bookingId}`,
+                bookingId: notificationDetails.bookingId,
+              },
+            );
+          }
+        } catch (notificationError) {
+          console.error("Failed to notify payout recipient:", notificationError);
         }
-      } catch (notificationError) {
-        console.error("Failed to notify payout recipient:", notificationError);
       }
 
-      return {
-        success: true,
-        message:
-          ownerModel === "Business"
-            ? "Payment released to business wallet"
-            : "Payment released to provider wallet",
-        amount: providerPayout,
-        transaction: escrowTransaction,
-      };
+      return settlement;
     } catch (error) {
       console.error("Release escrow error:", error);
       throw error;
+    } finally {
+      await session.endSession();
     }
   }
   /**
@@ -921,6 +1002,9 @@ class paymentService {
       if (!["Provider", "Business"].includes(ownerModel)) {
         throw new Error("Unsupported wallet owner");
       }
+      if (!["available", "bonus"].includes(withdrawalType)) {
+        throw new Error("Unsupported withdrawal balance type");
+      }
       const owner = ownerModel === "Business"
         ? await Business.findById(ownerId)
         : await Provider.findById(ownerId);
@@ -936,7 +1020,13 @@ class paymentService {
       }
 
       const withdrawalAmount = Number(amount);
-      if (!Number.isFinite(withdrawalAmount) || withdrawalAmount <= 0) {
+      const transferAmount = Math.round(withdrawalAmount * 100);
+      if (
+        !Number.isFinite(withdrawalAmount) ||
+        withdrawalAmount <= 0 ||
+        !Number.isSafeInteger(transferAmount) ||
+        Math.abs(withdrawalAmount * 100 - transferAmount) > 1e-8
+      ) {
         throw new Error("Valid withdrawal amount is required");
       }
 
@@ -982,100 +1072,381 @@ class paymentService {
           : await this.createTransferRecipient(owner);
       }
 
-      // Initiate Paystack transfer
-      const transferResponse = await axios.post(
-        `${this.paystackBaseURL}/transfer`,
-        {
-          source: "balance",
-          amount: withdrawalAmount * 100,
-          recipient: recipientCode,
-          reason: `Wallet withdrawal`,
-          reference: this.generateReference("WTH"),
-          currency: "NGN",
-        },
-        {
-          headers: {
-            Authorization: `Bearer ${this.paystackSecretKey}`,
-            "Content-Type": "application/json",
+      const reference = this.generateReference("WTH");
+      const reservationAt = new Date();
+      const dayStart = new Date(reservationAt);
+      dayStart.setHours(0, 0, 0, 0);
+      const balanceField =
+        withdrawalType === "bonus" ? "balance.bonus" : "balance.available";
+      const session = await mongoose.startSession();
+      let withdrawalTransaction;
+
+      try {
+        await session.withTransaction(async () => {
+          const currentWallet = await Wallet.findById(wallet._id).session(session);
+          if (!currentWallet) throw new Error("Wallet not found");
+
+          if (
+            currentWallet.lastWithdrawalAt &&
+            currentWallet.lastWithdrawalAt >= dayStart
+          ) {
+            throw new Error("You can only make one withdrawal request per day.");
+          }
+          if (currentWallet.activeWithdrawalReference) {
+            throw new Error(
+              "A previous withdrawal is still being processed.",
+            );
+          }
+          const currentBalance =
+            withdrawalType === "bonus"
+              ? currentWallet.balance.bonus
+              : currentWallet.balance.available;
+          if (currentBalance < withdrawalAmount) {
+            throw new Error(
+              `Insufficient ${withdrawalType === "bonus" ? "bonus " : ""}wallet balance. Required: NGN${withdrawalAmount.toLocaleString()}, Available: NGN${currentBalance.toLocaleString()}`,
+            );
+          }
+
+          const reservedWallet = await Wallet.findOneAndUpdate(
+            {
+              _id: wallet._id,
+              [balanceField]: { $gte: withdrawalAmount },
+              activeWithdrawalReference: { $in: [null] },
+              $or: [
+                { lastWithdrawalAt: { $exists: false } },
+                { lastWithdrawalAt: null },
+                { lastWithdrawalAt: { $lt: dayStart } },
+              ],
+            },
+            {
+              $inc: {
+                [balanceField]: -withdrawalAmount,
+                "balance.total": -withdrawalAmount,
+                totalWithdrawals: withdrawalAmount,
+              },
+              $set: {
+                lastTransactionAt: reservationAt,
+                lastWithdrawalAt: reservationAt,
+                activeWithdrawalReference: reference,
+              },
+            },
+            { new: true, session },
+          );
+          if (!reservedWallet) {
+            throw new Error(
+              "Withdrawal could not be reserved; check your balance and daily limit, then retry.",
+            );
+          }
+
+          const balanceBefore = {
+            available:
+              reservedWallet.balance.available +
+              (withdrawalType === "available" ? withdrawalAmount : 0),
+            pending: reservedWallet.balance.pending,
+            bonus:
+              reservedWallet.balance.bonus +
+              (withdrawalType === "bonus" ? withdrawalAmount : 0),
+            total: reservedWallet.balance.total + withdrawalAmount,
+          };
+          const balanceAfter = {
+            available: reservedWallet.balance.available,
+            pending: reservedWallet.balance.pending,
+            bonus: reservedWallet.balance.bonus,
+            total: reservedWallet.balance.total,
+          };
+
+          [withdrawalTransaction] = await Transaction.create(
+            [
+              {
+                reference,
+                type: "withdrawal",
+                withdrawalType,
+                from: {
+                  userId: owner._id,
+                  userModel: ownerModel,
+                  walletId: wallet._id,
+                },
+                amount: withdrawalAmount,
+                balances: {
+                  before: balanceBefore,
+                  after: balanceAfter,
+                },
+                bankDetails: {
+                  accountNumber: ownerModel === "Business"
+                    ? owner.payoutAccount?.accountNumber
+                    : owner.accountNumber,
+                  accountName: ownerModel === "Business"
+                    ? owner.payoutAccount?.accountName
+                    : owner.accountName,
+                  bankCode: ownerModel === "Business"
+                    ? owner.payoutAccount?.bankCode
+                    : owner.bankCode,
+                  bankName: ownerModel === "Business"
+                    ? owner.payoutAccount?.bankName
+                    : owner.bankName,
+                },
+                gateway: {
+                  name: "paystack",
+                  reference,
+                },
+                status: "pending",
+                description: `${withdrawalType === "bonus" ? "Bonus" : "Wallet"} withdrawal to bank`,
+              },
+            ],
+            { session },
+          );
+        });
+      } finally {
+        await session.endSession();
+      }
+
+      let transferResponse;
+      try {
+        transferResponse = await axios.post(
+          `${this.paystackBaseURL}/transfer`,
+          {
+            source: "balance",
+            amount: transferAmount,
+            recipient: recipientCode,
+            reason: "Wallet withdrawal",
+            reference,
+            currency: "NGN",
           },
-        },
-      );
+          {
+            headers: {
+              Authorization: `Bearer ${this.paystackSecretKey}`,
+              "Content-Type": "application/json",
+            },
+          },
+        );
+      } catch (error) {
+        if (error.response?.data?.status === false) {
+          await this.restoreFailedWithdrawal(
+            reference,
+            error.response.data,
+            error.response.data.message || error.message,
+          );
+          error.withdrawalReference = reference;
+          throw error;
+        } else {
+          await Transaction.updateOne(
+            { reference, type: "withdrawal", status: "pending" },
+            {
+              $set: {
+                status: "processing",
+                "error.message": "Transfer outcome is unknown; reconciliation required",
+              },
+            },
+          );
+        }
+        const unresolvedError = new Error(
+          `Transfer outcome is unknown; funds remain reserved. Ask an administrator to reconcile withdrawal ${reference}.`,
+        );
+        unresolvedError.withdrawalReference = reference;
+        throw unresolvedError;
+      }
 
       if (!transferResponse.data.status) {
-        throw new Error("Failed to initiate transfer");
+        await this.restoreFailedWithdrawal(
+          reference,
+          transferResponse.data,
+          transferResponse.data.message || "Failed to initiate transfer",
+        );
+        throw new Error(
+          transferResponse.data.message || "Failed to initiate transfer",
+        );
       }
 
-      const balanceBefore = {
-        available: wallet.balance.available,
-        pending: wallet.balance.pending,
-        bonus: wallet.balance.bonus,
-        total: wallet.balance.total,
-      };
+      const transferData = transferResponse.data.data;
+      if (
+        !transferData?.reference ||
+        transferData.reference !== reference ||
+        Number(transferData.amount) !== transferAmount
+      ) {
+        await Transaction.updateOne(
+          { reference, type: "withdrawal", status: "pending" },
+          {
+            $set: {
+              status: "processing",
+              "gateway.response": transferData,
+              "error.message": "Transfer response did not match the reserved withdrawal",
+            },
+          },
+        );
+        throw new Error(
+          `Transfer outcome requires reconciliation. Withdrawal reference: ${reference}`,
+        );
+      }
 
-      // Debit from appropriate balance
-      if (withdrawalType === "bonus") {
-        await wallet.debitBonus(withdrawalAmount);
+      if (transferData.status === "success") {
+        await this.handleTransferSuccess(transferData);
       } else {
-        await wallet.debit(withdrawalAmount);
+        await Transaction.updateOne(
+          { reference, type: "withdrawal", status: "pending" },
+          {
+            $set: {
+              status: "processing",
+              "gateway.response": transferData,
+            },
+          },
+        );
       }
 
-      const balanceAfter = {
-        available: wallet.balance.available,
-        pending: wallet.balance.pending,
-        bonus: wallet.balance.bonus,
-        total: wallet.balance.total,
-      };
-
-      const payoutTransaction = await Transaction.create({
-        reference: transferResponse.data.data.reference,
+      withdrawalTransaction = await Transaction.findOne({
+        reference,
         type: "withdrawal",
-        from: {
-          userId: owner._id,
-          userModel: ownerModel,
-          walletId: wallet._id,
-        },
-        amount: withdrawalAmount,
-        withdrawalType: withdrawalType,
-        balances: {
-          before: balanceBefore,
-          after: balanceAfter,
-        },
-        bankDetails: {
-          accountNumber: ownerModel === "Business"
-            ? owner.payoutAccount?.accountNumber
-            : owner.accountNumber,
-          accountName: ownerModel === "Business"
-            ? owner.payoutAccount?.accountName
-            : owner.accountName,
-          bankCode: ownerModel === "Business"
-            ? owner.payoutAccount?.bankCode
-            : owner.bankCode,
-          bankName: ownerModel === "Business"
-            ? owner.payoutAccount?.bankName
-            : owner.bankName,
-        },
-        gateway: {
-          name: "paystack",
-          reference: transferResponse.data.data.reference,
-          response: transferResponse.data.data,
-        },
-        status: "completed",
-        description: `${withdrawalType === "bonus" ? "Bonus" : "Wallet"} withdrawal to bank`,
-        completedAt: new Date(),
       });
 
       return {
         success: true,
-        message: "Withdrawal initiated",
+        message:
+          withdrawalTransaction?.status === "completed"
+            ? "Withdrawal completed"
+            : "Withdrawal initiated and awaiting confirmation",
         amount: withdrawalAmount,
-        reference: transferResponse.data.data.reference,
-        transaction: payoutTransaction,
+        reference,
+        transaction: withdrawalTransaction,
       };
     } catch (error) {
       console.error("Withdraw to bank error:", error);
       throw error;
     }
   }
+
+  async restoreFailedWithdrawal(reference, failureData, reason) {
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const transaction = await Transaction.findOneAndUpdate(
+          {
+            reference,
+            type: "withdrawal",
+            status: { $in: ["pending", "processing"] },
+          },
+          {
+            $set: {
+              status: "failed",
+              "gateway.response": failureData,
+              "error.message": reason || "Transfer failed",
+              failedAt: new Date(),
+            },
+          },
+          { new: true, session },
+        );
+        if (!transaction) return;
+
+        const balanceField =
+          transaction.withdrawalType === "bonus"
+            ? "balance.bonus"
+            : "balance.available";
+        const restoredWallet = await Wallet.updateOne(
+          {
+            _id: transaction.from.walletId,
+            ownerId: transaction.from.userId,
+            ownerModel: transaction.from.userModel,
+          },
+          {
+            $inc: {
+              [balanceField]: transaction.amount,
+              "balance.total": transaction.amount,
+              totalWithdrawals: -transaction.amount,
+            },
+            $set: { lastTransactionAt: new Date() },
+          },
+          { session },
+        );
+        if (restoredWallet.modifiedCount !== 1) {
+          throw new Error("Could not restore the failed withdrawal balance");
+        }
+
+        await Wallet.updateOne(
+          {
+            _id: transaction.from.walletId,
+            activeWithdrawalReference: reference,
+          },
+          {
+            $unset: {
+              lastWithdrawalAt: 1,
+              activeWithdrawalReference: 1,
+            },
+          },
+          { session },
+        );
+      });
+    } finally {
+      await session.endSession();
+    }
+  }
+
+  async reconcileWithdrawal(reference) {
+    if (!reference) throw new Error("Withdrawal reference is required");
+
+    let transaction = await Transaction.findOne({
+      reference,
+      type: "withdrawal",
+    });
+    if (!transaction) throw new Error("Withdrawal transaction not found");
+    if (["completed", "failed"].includes(transaction.status)) {
+      return {
+        status: transaction.status,
+        transaction,
+        alreadyProcessed: true,
+      };
+    }
+
+    const response = await axios.get(
+      `${this.paystackBaseURL}/transfer/verify/${encodeURIComponent(reference)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${this.paystackSecretKey}`,
+        },
+      },
+    );
+    if (!response.data?.status || !response.data.data) {
+      throw new Error("Paystack could not verify the transfer");
+    }
+
+    const transferData = response.data.data;
+    if (
+      transferData.reference !== reference ||
+      Number(transferData.amount) !==
+        Math.round(Number(transaction.amount) * 100)
+    ) {
+      throw new Error("Paystack transfer does not match the withdrawal");
+    }
+
+    if (transferData.status === "success") {
+      await this.handleTransferSuccess(transferData);
+    } else if (["failed", "reversed"].includes(transferData.status)) {
+      await this.handleTransferFailed({
+        ...transferData,
+        reason: transferData.reason || `Transfer ${transferData.status}`,
+      });
+    } else {
+      await Transaction.updateOne(
+        {
+          reference,
+          type: "withdrawal",
+          status: { $in: ["pending", "processing"] },
+        },
+        {
+          $set: {
+            status: "processing",
+            "gateway.response": transferData,
+          },
+          $unset: { "error.message": 1 },
+        },
+      );
+    }
+
+    transaction = await Transaction.findOne({ reference, type: "withdrawal" });
+    return {
+      status: transaction?.status || "processing",
+      transaction,
+      alreadyProcessed: false,
+    };
+  }
+
   /**
    * Create transfer recipient for provider
    */
@@ -1260,66 +1631,190 @@ class paymentService {
   }
 
   /**
-   * Handle successful transfer (payout to provider)
+   * Handle a successful Paystack transfer
    */
   async handleTransferSuccess(data) {
     try {
-      const reference = data.reference;
+      const reference = data?.reference;
+      if (!reference) throw new Error("Transfer reference is required");
+      if (data.status && data.status !== "success") {
+        throw new Error("Paystack transfer webhook is not successful");
+      }
 
-      const transaction = await Transaction.findOneAndUpdate(
-        { reference, type: "payout" },
-        {
-          status: "completed",
-          "gateway.response": data,
-          completedAt: new Date(),
-        },
-        { new: true },
-      );
+      const session = await mongoose.startSession();
+      let transaction;
+      let completedByThisCall = false;
+      try {
+        await session.withTransaction(async () => {
+          transaction = await Transaction.findOne({
+            reference,
+            type: "withdrawal",
+          }).session(session);
 
-      if (transaction && transaction.to.userId) {
-        await notificationService.notifyProvider(transaction.to.userId, {
-          type: "transfer_success",
-          title: "✅ Payment Received",
-          message: `₦${transaction.amount.toLocaleString()} has been deposited to your account`,
-          bookingId: transaction.bookingId,
+          if (transaction) {
+            if (
+              data.amount != null &&
+              Number(data.amount) !== Math.round(Number(transaction.amount) * 100)
+            ) {
+              throw new Error("Transfer amount does not match withdrawal");
+            }
+
+            if (["pending", "processing"].includes(transaction.status)) {
+              const updated = await Transaction.findOneAndUpdate(
+                {
+                  _id: transaction._id,
+                  status: { $in: ["pending", "processing"] },
+                },
+                {
+                  $set: {
+                    status: "completed",
+                    "gateway.response": data,
+                    completedAt: new Date(),
+                  },
+                },
+                { new: true, session },
+              );
+              if (updated) {
+                transaction = updated;
+                completedByThisCall = true;
+                const clearedReservation = await Wallet.updateOne(
+                  {
+                    _id: transaction.from.walletId,
+                    activeWithdrawalReference: reference,
+                  },
+                  { $unset: { activeWithdrawalReference: 1 } },
+                  { session },
+                );
+                if (clearedReservation.modifiedCount !== 1) {
+                  throw new Error(
+                    "Could not clear the completed withdrawal reservation",
+                  );
+                }
+              }
+            }
+            return;
+          }
+
+          transaction = await Transaction.findOneAndUpdate(
+            {
+              reference,
+              type: "payout",
+              status: { $in: ["pending", "processing"] },
+            },
+            {
+              $set: {
+                status: "completed",
+                "gateway.response": data,
+                completedAt: new Date(),
+              },
+            },
+            { new: true, session },
+          );
         });
+      } finally {
+        await session.endSession();
+      }
+
+      if (completedByThisCall && transaction) {
+        const ownerId = transaction.from?.userId;
+        const ownerModel = transaction.from?.userModel;
+        const notify =
+          ownerModel === "Business"
+            ? notificationService.notifyBusiness
+            : notificationService.notifyProvider;
+        if (ownerId && notify) {
+          try {
+            await notify.call(notificationService, ownerId, {
+              type: "transfer_success",
+              title: "✅ Payment Received",
+              message: `₦${transaction.amount.toLocaleString()} has been deposited to your account`,
+            });
+          } catch (notificationError) {
+            console.error(
+              "Failed to notify withdrawal recipient:",
+              notificationError,
+            );
+          }
+        }
+      } else if (transaction?.type === "payout" && transaction.to?.userId) {
+        try {
+          await notificationService.notifyProvider(transaction.to.userId, {
+            type: "transfer_success",
+            title: "✅ Payment Received",
+            message: `₦${transaction.amount.toLocaleString()} has been deposited to your account`,
+            bookingId: transaction.bookingId,
+          });
+        } catch (notificationError) {
+          console.error(
+            "Failed to notify payout recipient:",
+            notificationError,
+          );
+        }
       }
 
       console.log(`✅ Transfer successful: ${reference}`);
     } catch (error) {
       console.error("Handle transfer success error:", error);
+      throw error;
     }
   }
 
   /**
-   * Handle failed transfer
+   * Handle a failed Paystack transfer
    */
   async handleTransferFailed(data) {
     try {
-      const reference = data.reference;
+      const reference = data?.reference;
+      if (!reference) throw new Error("Transfer reference is required");
+
+      const withdrawal = await Transaction.findOne({
+        reference,
+        type: "withdrawal",
+      }).select("amount");
+      if (withdrawal) {
+        if (
+          data.amount != null &&
+          Number(data.amount) !== Math.round(Number(withdrawal.amount) * 100)
+        ) {
+          throw new Error("Failed transfer amount does not match withdrawal");
+        }
+        await this.restoreFailedWithdrawal(
+          reference,
+          data,
+          data.reason || "Transfer failed",
+        );
+        console.log(`❌ Withdrawal transfer failed: ${reference}`);
+        return;
+      }
 
       const transaction = await Transaction.findOneAndUpdate(
-        { reference, type: "payout" },
         {
-          status: "failed",
-          "gateway.response": data,
-          "error.message": data.reason || "Transfer failed",
-          failedAt: new Date(),
+          reference,
+          type: "payout",
+          status: { $in: ["pending", "processing"] },
+        },
+        {
+          $set: {
+            status: "failed",
+            "gateway.response": data,
+            "error.message": data.reason || "Transfer failed",
+            failedAt: new Date(),
+          },
         },
         { new: true },
       );
 
-      // Revert booking escrow status
-      if (transaction && transaction.bookingId) {
+      if (transaction?.bookingId) {
         await Booking.findByIdAndUpdate(transaction.bookingId, {
-          "payment.escrowStatus": "held", // Keep in escrow
-          status: "completed", // Revert to completed
+          "payment.escrowStatus": "held",
+          status: "completed",
         });
       }
 
       console.log(`❌ Transfer failed: ${reference}`);
     } catch (error) {
       console.error("Handle transfer failed error:", error);
+      throw error;
     }
   }
   /**

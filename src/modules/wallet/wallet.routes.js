@@ -279,6 +279,7 @@ router.get("/transactions", authMiddleware, WalletController.getTransactions);
  * /api/v1/wallet/platform:
  *   get:
  *     summary: Get platform wallet summary (balance + transactions)
+ *     description: Finance admins and super admins only.
  *     tags: [Wallet]
  *     security:
  *       - bearerAuth: []
@@ -306,6 +307,8 @@ router.get("/transactions", authMiddleware, WalletController.getTransactions);
  *         description: Platform wallet summary retrieved successfully
  *       401:
  *         description: Unauthorized
+ *       403:
+ *         description: Finance admin access required
  *       500:
  *         description: Server error
  */

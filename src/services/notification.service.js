@@ -618,15 +618,24 @@ class NotificationService {
     return titles[type] || "Notification";
   }
 
-  async markAsRead(notificationId) {
-    try {
-      await Notification.findByIdAndUpdate(notificationId, {
+  async markAsRead(notificationId, recipientId, recipientModel) {
+    if (!notificationId || !recipientId || !recipientModel) {
+      throw new Error("Notification and recipient are required");
+    }
+
+    const result = await Notification.findOneAndUpdate(
+      {
+        _id: notificationId,
+        recipient: recipientId,
+        recipientModel,
+      },
+      {
         isRead: true,
         readAt: new Date(),
-      });
-    } catch (error) {
-      console.error("Mark as read error:", error.message);
-    }
+      },
+      { new: true },
+    );
+    return Boolean(result);
   }
 }
 

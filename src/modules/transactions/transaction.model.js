@@ -71,6 +71,10 @@ const transactionSchema = new mongoose.Schema(
       type: Number,
       required: true,
     },
+    withdrawalType: {
+      type: String,
+      enum: ["available", "bonus"],
+    },
 
     // Breakdown (for payments)
     breakdown: {

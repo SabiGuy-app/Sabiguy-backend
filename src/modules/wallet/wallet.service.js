@@ -223,16 +223,18 @@ class WalletService {
     };
   }
 
-  async getPlatformWallet() {
+  async getPlatformWallet(session = null) {
     const platformId = new mongoose.Types.ObjectId(this.PLATFORM_WALLET_ID);
 
-    let wallet = await Wallet.findOne({
+    let walletQuery = Wallet.findOne({
       ownerId: platformId,
       ownerModel: "Platform",
     });
+    if (session) walletQuery = walletQuery.session(session);
+    let wallet = await walletQuery;
 
     if (!wallet) {
-      wallet = await Wallet.create({
+      const walletData = {
         ownerId: platformId,
         ownerModel: "Platform",
         balance: { available: 0, pending: 0, total: 0 },
@@ -240,14 +242,38 @@ class WalletService {
           note: "Virtual wallet for platform accounting",
           isVirtual: true,
         },
-      });
+      };
+      if (session) {
+        [wallet] = await Wallet.create([walletData], { session });
+      } else {
+        wallet = await Wallet.create(walletData);
+      }
     }
 
     return wallet;
   }
 
-  async recordPlatformFee(amount, bookingId, feeType = "platform_fee") {
-    const platformWallet = await this.getPlatformWallet();
+  async recordPlatformFee(
+    amount,
+    bookingId,
+    feeType = "platform_fee",
+    session = null,
+  ) {
+    const transactionType =
+      feeType === "commission" ? "commission" : "platform_fee";
+    if (transactionType === "commission") {
+      let existingCommissionQuery = Transaction.findOne({
+        bookingId,
+        type: transactionType,
+        status: "completed",
+      });
+      if (session) existingCommissionQuery = existingCommissionQuery.session(session);
+      if (await existingCommissionQuery) {
+        return this.getPlatformWallet(session);
+      }
+    }
+
+    const platformWallet = await this.getPlatformWallet(session);
 
     // Record balance before
     const balanceBefore = {
@@ -256,7 +282,11 @@ class WalletService {
       total: platformWallet.balance.total,
     };
 
-    await platformWallet.credit(amount, "fee");
+    await platformWallet.credit(
+      amount,
+      "fee",
+      session ? { session } : {},
+    );
 
     const balanceAfter = {
       available: platformWallet.balance.available,
@@ -264,14 +294,12 @@ class WalletService {
       total: platformWallet.balance.total,
     };
 
-    const transactionType =
-      feeType === "commission" ? "commission" : "platform_fee";
     const description =
       feeType === "commission"
         ? `Provider commission collected for booking #${bookingId}`
         : `Platform fee collected for booking #${bookingId}`;
 
-    await Transaction.create({
+    const transactionData = {
       reference: this.generateReference("FEE"),
       type: transactionType,
       to: {
@@ -288,7 +316,12 @@ class WalletService {
       description,
       status: "completed",
       completedAt: new Date(),
-    });
+    };
+    if (session) {
+      await Transaction.create([transactionData], { session });
+    } else {
+      await Transaction.create(transactionData);
+    }
 
     return platformWallet;
   }
@@ -594,14 +627,22 @@ class WalletService {
     }
   }
 
-  async migrateLegacyBusinessEscrow(bookingId, businessId, amount, businessWallet) {
-    const paymentTransaction = await Transaction.findOne({
+  async migrateLegacyBusinessEscrow(
+    bookingId,
+    businessId,
+    amount,
+    businessWallet,
+    session,
+  ) {
+    let paymentTransactionQuery = Transaction.findOne({
       bookingId,
       type: "payment",
       status: "completed",
       "to.userId": businessId,
       "to.userModel": "Business",
     }).select("to breakdown");
+    if (session) paymentTransactionQuery = paymentTransactionQuery.session(session);
+    const paymentTransaction = await paymentTransactionQuery;
 
     const legacyWalletId = paymentTransaction?.to?.walletId;
     const recordedAmount = Number(
@@ -615,12 +656,16 @@ class WalletService {
       throw new Error("Business escrow is not present in the business wallet");
     }
 
-    const legacyWallet = await Wallet.findOne({
+    let legacyWalletQuery = Wallet.findOne({
       _id: legacyWalletId,
       ownerId: businessId,
       ownerModel: "Provider",
     }).select("_id");
-    if (!legacyWallet || (await Provider.exists({ _id: businessId }))) {
+    if (session) legacyWalletQuery = legacyWalletQuery.session(session);
+    const legacyWallet = await legacyWalletQuery;
+    let existingProviderQuery = Provider.exists({ _id: businessId });
+    if (session) existingProviderQuery = existingProviderQuery.session(session);
+    if (!legacyWallet || (await existingProviderQuery)) {
       throw new Error("Legacy business escrow wallet could not be verified safely");
     }
 
@@ -638,68 +683,42 @@ class WalletService {
         },
         $set: { lastTransactionAt: new Date() },
       },
-      { new: true },
+      { new: true, session },
     );
     if (!debitedLegacyWallet) {
       throw new Error("Legacy business escrow balance is insufficient");
     }
 
-    let businessCredited = false;
-    try {
-      const creditedBusinessWallet = await Wallet.updateOne(
-        {
-          _id: businessWallet._id,
-          ownerId: businessId,
-          ownerModel: "Business",
+    const creditedBusinessWallet = await Wallet.updateOne(
+      {
+        _id: businessWallet._id,
+        ownerId: businessId,
+        ownerModel: "Business",
+      },
+      {
+        $inc: {
+          "balance.pending": amount,
+          "balance.total": amount,
         },
-        {
-          $inc: {
-            "balance.pending": amount,
-            "balance.total": amount,
-          },
-          $set: { lastTransactionAt: new Date() },
+        $set: { lastTransactionAt: new Date() },
+      },
+      { session },
+    );
+    if (creditedBusinessWallet.modifiedCount !== 1) {
+      throw new Error("Could not transfer escrow to the business wallet");
+    }
+    const updatedPayment = await Transaction.updateOne(
+      { _id: paymentTransaction._id },
+      {
+        $set: {
+          "to.walletId": businessWallet._id,
+          "metadata.legacyBusinessEscrowMigratedAt": new Date(),
         },
-      );
-      if (creditedBusinessWallet.modifiedCount !== 1) {
-        throw new Error("Could not transfer escrow to the business wallet");
-      }
-      businessCredited = true;
-      const updatedPayment = await Transaction.updateOne(
-        { _id: paymentTransaction._id },
-        {
-          $set: {
-            "to.walletId": businessWallet._id,
-            "metadata.legacyBusinessEscrowMigratedAt": new Date(),
-          },
-        },
-      );
-      if (updatedPayment.modifiedCount !== 1) {
-        throw new Error("Could not record the business escrow transfer");
-      }
-    } catch (error) {
-      if (businessCredited) {
-        await Wallet.updateOne(
-          { _id: businessWallet._id },
-          {
-            $inc: {
-              "balance.pending": -amount,
-              "balance.total": -amount,
-            },
-            $set: { lastTransactionAt: new Date() },
-          },
-        );
-      }
-      await Wallet.updateOne(
-        { _id: legacyWallet._id },
-        {
-          $inc: {
-            "balance.pending": amount,
-            "balance.total": amount,
-          },
-          $set: { lastTransactionAt: new Date() },
-        },
-      );
-      throw error;
+      },
+      { session },
+    );
+    if (updatedPayment.modifiedCount !== 1) {
+      throw new Error("Could not record the business escrow transfer");
     }
   }
 
@@ -709,12 +728,14 @@ class WalletService {
     bookingId,
     notificationService = null,
     ownerModel = "Provider",
+    session = null,
   ) {
     try {
       // Fetch booking to get subtotal for bonus calculation
-      const booking = await Booking.findById(bookingId)
-        .select("agreedPrice pricingBreakdown")
-        .lean();
+      let bookingQuery = Booking.findById(bookingId)
+        .select("agreedPrice pricingBreakdown");
+      if (session) bookingQuery = bookingQuery.session(session);
+      const booking = await bookingQuery.lean();
 
       if (!booking) {
         throw new Error("Booking not found");
@@ -726,15 +747,22 @@ class WalletService {
         booking.pricingBreakdown?.agreedPrice ||
         0;
 
-      let wallet = await this.getOrCreateWallet(recipientId, ownerModel);
+      let wallet = await this.getOrCreateWallet(
+        recipientId,
+        ownerModel,
+        session,
+      );
       if (ownerModel === "Business" && wallet.balance.pending < amount) {
         await this.migrateLegacyBusinessEscrow(
           bookingId,
           recipientId,
           amount,
           wallet,
+          session,
         );
-        wallet = await Wallet.findById(wallet._id);
+        let walletQuery = Wallet.findById(wallet._id);
+        if (session) walletQuery = walletQuery.session(session);
+        wallet = await walletQuery;
       }
       if (wallet.balance.pending < amount) {
         throw new Error("Insufficient escrow funds in recipient wallet");
@@ -747,23 +775,39 @@ class WalletService {
         total: wallet.balance.total,
       };
 
-      // Move from pending to available
-      await wallet.movePendingToAvailable(amount);
-
       // Calculate and credit 5% bonus based on booking subtotal
       const bonusAmount =
         ownerModel === "Provider" ? Math.round(bookingSubtotal * 0.05) : 0;
-      await wallet.creditBonus(bonusAmount);
+      const releasedWallet = await Wallet.findOneAndUpdate(
+        {
+          _id: wallet._id,
+          "balance.pending": { $gte: amount },
+        },
+        {
+          $inc: {
+            "balance.pending": -amount,
+            "balance.available": amount,
+            "balance.bonus": bonusAmount,
+            "balance.total": bonusAmount,
+            totalEarnings: amount,
+          },
+          $set: { lastTransactionAt: new Date() },
+        },
+        { new: true, session },
+      );
+      if (!releasedWallet) {
+        throw new Error("Insufficient escrow funds in recipient wallet");
+      }
 
       const balanceAfter = {
-        available: wallet.balance.available,
-        pending: wallet.balance.pending,
-        bonus: wallet.balance.bonus,
-        total: wallet.balance.total,
+        available: releasedWallet.balance.available,
+        pending: releasedWallet.balance.pending,
+        bonus: releasedWallet.balance.bonus,
+        total: releasedWallet.balance.total,
       };
 
       // Create transaction
-      const transaction = await Transaction.create({
+      const transactionData = {
         reference: this.generateReference("REL"),
         type: "escrow_release",
         to: {
@@ -792,9 +836,15 @@ class WalletService {
             ? `Payment released to business wallet for completed booking #${bookingId}. Amount: NGN${amount}.`
             : `Payment released for completed booking #${bookingId}. Amount: NGN${amount}. Bonus 5% of NGN${bookingSubtotal} (NGN${bonusAmount}) credited to bonus balance.`,
         completedAt: new Date(),
-      });
+      };
+      let transaction;
+      if (session) {
+        [transaction] = await Transaction.create([transactionData], { session });
+      } else {
+        transaction = await Transaction.create(transactionData);
+      }
 
-      return { wallet, transaction, alreadyProcessed: false };
+      return { wallet: releasedWallet, transaction, alreadyProcessed: false };
     } catch (error) {
       console.error("Fund wallet error:", error);
       throw error;
@@ -1255,7 +1305,7 @@ class WalletService {
   /**
    * Helper: Get or create wallet
    */
-  async getOrCreateWallet(ownerId, ownerModel) {
+  async getOrCreateWallet(ownerId, ownerModel, session = null) {
     const normalizedOwnerId =
       ownerId && ownerId.toString
         ? ownerId
@@ -1279,10 +1329,11 @@ class WalletService {
           new: true,
           upsert: true,
           setDefaultsOnInsert: true,
+          ...(session ? { session } : {}),
         },
       );
     } catch (error) {
-      if (error?.code === 11000) {
+      if (error?.code === 11000 && !session) {
         const wallet = await Wallet.findOne({
           ownerId: normalizedOwnerId,
           ownerModel,
