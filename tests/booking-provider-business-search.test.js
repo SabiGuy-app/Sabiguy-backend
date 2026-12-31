@@ -205,15 +205,30 @@ test("searchProviders free-text search matches names and services partially", as
 });
 
 test("searchProviders escapes regex characters in search", async () => {
-  await withCapturedQueries(async (captured) => {
-    await bookingController.searchProviders(
-      { body: { search: "a.b", location: { latitude: 6.5, longitude: 3.4 } } },
-      mockResponse(),
-    );
-    const { fullName } = searchOrFields(captured.provider);
-    assert.ok(fullName.test("a.b"));
-    assert.equal(fullName.test("axb"), false);
-  });
+  for (const [search, literalMatch, nonMatch] of [
+    ["a.b", "a.b", "axb"],
+    ["c++", "c++", "cxx"],
+    ["(hair", "(hair", "xhair"],
+  ]) {
+    await withCapturedQueries(async (captured) => {
+      await bookingController.searchProviders(
+        {
+          body: {
+            search,
+            location: { latitude: 6.5, longitude: 3.4 },
+          },
+        },
+        mockResponse(),
+      );
+      const { fullName } = searchOrFields(captured.provider);
+      assert.ok(fullName.test(literalMatch), `expected match for ${search}`);
+      assert.equal(
+        fullName.test(nonMatch),
+        false,
+        `expected literal matching for ${search}`,
+      );
+    });
+  }
 });
 
 test("searchProviders keeps existing $or filters when combined with search", async () => {

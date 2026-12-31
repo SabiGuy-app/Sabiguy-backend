@@ -210,6 +210,83 @@ io.on("connection", (socket) => {
         }
       : { id: access.order.buyer, type: "buyer" };
   };
+  const authorizeCallPeer = async (data, peerId, peerType) => {
+    const { contextType, contextId, bookingId } = getConversationContext(data);
+    if (!contextId) {
+      throw new Error("bookingId or orderId is required");
+    }
+
+    let peer;
+    if (contextType === "productOrder") {
+      peer = await authorizeOrderCallPeer(data);
+    } else {
+      const { booking } = await require("./modules/chat/chat.service").canAccessChat(
+        bookingId,
+        socket.userId,
+      );
+      const isBuyer =
+        socket.userType === "buyer" &&
+        String(booking.userId?._id || booking.userId) ===
+          String(socket.userId);
+      const isProvider =
+        socket.userType === "provider" &&
+        String(booking.providerId?._id || booking.providerId) ===
+          String(socket.userId);
+      if (!isBuyer && !isProvider) {
+        throw new Error("You are not authorized to call this booking participant");
+      }
+      peer = isBuyer
+        ? {
+            id: booking.providerId?._id || booking.providerId,
+            type: "provider",
+          }
+        : {
+            id: booking.userId?._id || booking.userId,
+            type: "buyer",
+          };
+    }
+
+    if (
+      !peer.id ||
+      String(peer.id) !== String(peerId) ||
+      peer.type !== peerType
+    ) {
+      throw new Error("You are not authorized to interact with this call peer");
+    }
+    return peer;
+  };
+  const findActiveCallWithPeer = async (data, peer, statuses) => {
+    const { contextType, contextId } = getConversationContext(data);
+    const now = new Date();
+    return Call.findOne({
+      ...getCallContextFilter(contextType, contextId),
+      status: { $in: statuses },
+      $and: [
+        {
+          $or: [
+            { status: "accepted" },
+            { status: "ringing", expiresAt: { $gt: now } },
+          ],
+        },
+        {
+          $or: [
+            {
+              callerId: socket.userId,
+              callerType: socket.userType,
+              receiverId: peer.id,
+              receiverType: peer.type,
+            },
+            {
+              callerId: peer.id,
+              callerType: peer.type,
+              receiverId: socket.userId,
+              receiverType: socket.userType,
+            },
+          ],
+        },
+      ],
+    });
+  };
 
   socket.on("update_location", async (data) => {
     try {
@@ -392,10 +469,19 @@ io.on("connection", (socket) => {
   socket.on("mark_notification_read", async (data) => {
     try {
       const { notificationId } = data;
-      await notificationService.markAsRead(notificationId);
+      const marked = await notificationService.markAsRead(
+        notificationId,
+        socket.userId,
+        getSocketUserModel(),
+      );
+      if (!marked) {
+        socket.emit("error", { message: "Notification not found" });
+        return;
+      }
       socket.emit("notification_read", { notificationId });
     } catch (error) {
-      console.error("Mark notification read error:", error.message);
+      console.error("Mark notification read error:", error);
+      socket.emit("error", { message: "Failed to mark notification as read" });
     }
   });
 
@@ -587,32 +673,44 @@ io.on("connection", (socket) => {
       const { answer } = data;
       const { contextType, contextId, bookingId, orderId } =
         getConversationContext(data);
-      if (contextType === "productOrder") {
-        const peer = await authorizeOrderCallPeer(data);
-        const call = await Call.findOne({
-          ...getCallContextFilter(contextType, contextId),
-          receiverId: socket.userId,
-          status: "ringing",
-        });
-        if (
-          String(peer.id) !== String(callerId) ||
-          peer.type !== callerType ||
-          !call ||
-          String(call.callerId) !== String(callerId)
-        ) {
-          throw new Error("You are not authorized to answer this call");
-        }
+      const peer = await authorizeCallPeer(data, callerId, callerType);
+      const incomingCall = await Call.findOne({
+        ...getCallContextFilter(contextType, contextId),
+        callerId: peer.id,
+        callerType: peer.type,
+        receiverId: socket.userId,
+        receiverType: socket.userType,
+        status: "ringing",
+        expiresAt: { $gt: new Date() },
+      });
+      if (!incomingCall) {
+        throw new Error("No ringing call found for this participant");
       }
-      const callerRoom = `${callerType}:${callerId}`;
-      await Call.updateMany(
-        { ...getCallContextFilter(contextType, contextId), callerId, status: "ringing" },
+      const acceptedCall = await Call.findOneAndUpdate(
+        {
+          _id: incomingCall._id,
+          receiverId: socket.userId,
+          receiverType: socket.userType,
+          status: "ringing",
+          expiresAt: { $gt: new Date() },
+        },
         { $set: { status: "accepted" } },
+        { new: true },
       );
+      if (!acceptedCall) throw new Error("Call is no longer ringing");
 
-      io.to(callerRoom).emit("call:answered", {
+      const callerRoom = `${peer.type}:${peer.id}`;
+      const answerPayload = {
         ...(contextType === "productOrder" ? { orderId } : { bookingId }),
         answer,
         answererId: socket.userId,
+      };
+      io.to(callerRoom).emit("call:answered", answerPayload);
+      io.to(callerRoom).emit("call:answer", {
+        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+        answer,
+        fromId: socket.userId,
+        fromType: socket.userType,
       });
 
       console.log(
@@ -629,25 +727,14 @@ io.on("connection", (socket) => {
       const { targetId, targetType, candidate } = data;
       const { contextType, contextId, bookingId, orderId } =
         getConversationContext(data);
-      if (contextType === "productOrder") {
-        const peer = await authorizeOrderCallPeer(data);
-        if (
-          String(peer.id) !== String(targetId) ||
-          peer.type !== targetType
-        ) {
-          throw new Error("You are not authorized to exchange call media");
-        }
-        const activeCall = await Call.exists({
-          ...getCallContextFilter(contextType, contextId),
-          status: { $in: ["ringing", "accepted"] },
-          $or: [
-            { callerId: socket.userId, receiverId: targetId },
-            { callerId: targetId, receiverId: socket.userId },
-          ],
-        });
-        if (!activeCall) throw new Error("No active call found for this order");
-      }
-      const targetRoom = `${targetType}:${targetId}`;
+      const peer = await authorizeCallPeer(data, targetId, targetType);
+      const activeCall = await findActiveCallWithPeer(
+        data,
+        peer,
+        ["ringing", "accepted"],
+      );
+      if (!activeCall) throw new Error("No active call found");
+      const targetRoom = `${peer.type}:${peer.id}`;
       io.to(targetRoom).emit("call:ice-candidate", {
         ...(contextType === "productOrder" ? { orderId } : { bookingId }),
         candidate,
@@ -664,29 +751,33 @@ io.on("connection", (socket) => {
       const { callerId, callerType } = data;
       const { contextType, contextId, bookingId, orderId } =
         getConversationContext(data);
-      if (contextType === "productOrder") {
-        const peer = await authorizeOrderCallPeer(data);
-        if (String(peer.id) !== String(callerId) || peer.type !== callerType) {
-          throw new Error("You are not authorized to reject this call");
-        }
-        const ringingCall = await Call.findOne({
-          ...getCallContextFilter(contextType, contextId),
-          callerId,
-          receiverId: socket.userId,
-          status: "ringing",
-        });
-        if (!ringingCall) throw new Error("No ringing call found for this order");
+      const peer = await authorizeCallPeer(data, callerId, callerType);
+      const ringingCall = await Call.findOne({
+        ...getCallContextFilter(contextType, contextId),
+        callerId: peer.id,
+        callerType: peer.type,
+        receiverId: socket.userId,
+        receiverType: socket.userType,
+        status: "ringing",
+        expiresAt: { $gt: new Date() },
+      });
+      if (!ringingCall) {
+        throw new Error("No ringing call found for this participant");
       }
-      const callerRoom = `${callerType}:${callerId}`;
-      await Call.updateMany(
+      const rejectedCall = await Call.findOneAndUpdate(
         {
-          ...getCallContextFilter(contextType, contextId),
+          _id: ringingCall._id,
           receiverId: socket.userId,
+          receiverType: socket.userType,
           status: "ringing",
+          expiresAt: { $gt: new Date() },
         },
         { $set: { status: "rejected" } },
+        { new: true },
       );
+      if (!rejectedCall) throw new Error("Call is no longer ringing");
 
+      const callerRoom = `${peer.type}:${peer.id}`;
       io.to(callerRoom).emit("call:rejected", {
         ...(contextType === "productOrder" ? { orderId } : { bookingId }),
         rejectedBy: socket.userId,
@@ -706,101 +797,68 @@ io.on("connection", (socket) => {
       const { targetId, targetType } = data;
       const { contextType, contextId, bookingId, orderId } =
         getConversationContext(data);
-      if (contextType === "productOrder") {
-        const peer = await authorizeOrderCallPeer(data);
-        if (
-          String(peer.id) !== String(targetId) ||
-          peer.type !== targetType
-        ) {
-          throw new Error("You are not authorized to end this call");
-        }
-        const activeCall = await Call.exists({
-          ...getCallContextFilter(contextType, contextId),
+      const peer = await authorizeCallPeer(data, targetId, targetType);
+      const activeCall = await findActiveCallWithPeer(
+        data,
+        peer,
+        ["ringing", "accepted"],
+      );
+      if (!activeCall) throw new Error("No active call found");
+
+      const isCaller = String(activeCall.callerId) === String(socket.userId);
+      const endingCall = await Call.findOneAndUpdate(
+        {
+          _id: activeCall._id,
           status: { $in: ["ringing", "accepted"] },
           $or: [
-            { callerId: socket.userId, receiverId: targetId },
-            { callerId: targetId, receiverId: socket.userId },
+            { status: "accepted" },
+            { status: "ringing", expiresAt: { $gt: new Date() } },
           ],
-        });
-        if (!activeCall) throw new Error("No active call found for this order");
-      }
-      const targetRoom = `${targetType}:${targetId}`;
+        },
+        {
+          $set: {
+            status:
+              isCaller && activeCall.status === "ringing"
+                ? "cancelled"
+                : "ended",
+          },
+        },
+        { new: true },
+      );
+      if (!endingCall) throw new Error("Call is no longer active");
+
+      const targetRoom = `${peer.type}:${peer.id}`;
       io.to(targetRoom).emit("call:ended", {
         ...(contextType === "productOrder" ? { orderId } : { bookingId }),
         endedBy: socket.userId,
       });
-
-      try {
-        const cancelledCall = await Call.findOneAndUpdate(
+      if (endingCall.status === "cancelled") {
+        const recipientModel =
+          endingCall.receiverType === "buyer"
+            ? "Buyer"
+            : endingCall.receiverType === "businessOwner"
+              ? "Business"
+              : "Provider";
+        await notificationService.sendIncomingCallPush(
+          endingCall.receiverId,
+          recipientModel,
           {
-            ...getCallContextFilter(contextType, contextId),
-            callerId: socket.userId,
-            status: "ringing",
-          },
-          { $set: { status: "cancelled" } },
-          { new: true },
-        );
-        if (cancelledCall) {
-          const recipientModel =
-            cancelledCall.receiverType === "buyer"
-              ? "Buyer"
-              : cancelledCall.receiverType === "businessOwner"
-                ? "Business"
-                : "Provider";
-          await notificationService.sendIncomingCallPush(cancelledCall.receiverId, recipientModel, {
             type: "call_cancelled",
             ...(contextType === "productOrder" ? { orderId } : { bookingId }),
             callerId: socket.userId,
             callerType: socket.userType,
             timestamp: new Date().toISOString(),
-          });
-          io.to(targetRoom).emit("call:cancelled", {
-            ...(contextType === "productOrder" ? { orderId } : { bookingId }),
-            cancelledBy: socket.userId,
-          });
-        }
-      } catch (error) {
-        console.error("Call cancellation update error:", error.message);
+          },
+        );
+        io.to(targetRoom).emit("call:cancelled", {
+          ...(contextType === "productOrder" ? { orderId } : { bookingId }),
+          cancelledBy: socket.userId,
+        });
       }
 
       console.log(
         `📵 Call ended by ${socket.userId} [${contextType}: ${contextId}]`,
       );
-    } catch (error) {
-      socket.emit("error", { message: error.message });
-    }
-  });
-
-  // Forward SDP answer to caller (rename your existing call:answer)
-  socket.on("call:answer", async (data) => {
-    try {
-      const targetId = data.targetId || data.callerId;
-      const targetType = data.targetType || data.callerType;
-      const { answer } = data;
-      const { contextType, bookingId, orderId } =
-        getConversationContext(data);
-      if (contextType === "productOrder") {
-        const peer = await authorizeOrderCallPeer(data);
-        if (
-          String(peer.id) !== String(targetId) ||
-          peer.type !== targetType
-        ) {
-          throw new Error("You are not authorized to answer this call");
-        }
-        const incomingCall = await Call.findOne({
-          ...getCallContextFilter(contextType, contextId),
-          callerId: targetId,
-          receiverId: socket.userId,
-          status: { $in: ["ringing", "accepted"] },
-        });
-        if (!incomingCall) throw new Error("No active incoming call found");
-      }
-      io.to(`${targetType}:${targetId}`).emit("call:answer", {
-        ...(contextType === "productOrder" ? { orderId } : { bookingId }),
-        answer,
-        fromId: socket.userId,
-        fromType: socket.userType,
-      });
     } catch (error) {
       socket.emit("error", { message: error.message });
     }

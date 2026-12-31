@@ -59,8 +59,10 @@ const buildSearchRegexes = (search) => {
   }
 
   return [...terms].map((term) => {
-    const escapedTerm = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(escapedTerm.split("").join("[\\s_-]*"), "i");
+    const escapedCharacters = [...term].map((character) =>
+      character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+    );
+    return new RegExp(escapedCharacters.join("[\\s_-]*"), "i");
   });
 };
 const DELETABLE_BOOKING_STATUSES = [
@@ -3503,6 +3505,17 @@ class BookingController {
 
   async getAllBookings(req, res) {
     try {
+      const adminRole = req.user?.adminRole || "operations_admin";
+      if (
+        req.user?.role !== "admin" ||
+        !["operations_admin", "super_admin"].includes(adminRole)
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Operations admin access required",
+        });
+      }
+
       const {
         status,
         providerId,
@@ -3739,8 +3752,28 @@ class BookingController {
   async getBookingById(req, res) {
     try {
       const bookingId = req.params.id;
+      const accessFilter = { _id: bookingId };
 
-      const booking = await Booking.findById(bookingId)
+      if (req.user?.role === "buyer") {
+        accessFilter.userId = req.user.id;
+      } else if (req.user?.role === "provider") {
+        accessFilter.$or = [
+          { providerId: req.user.id },
+          { "assignedStaff.provider": req.user.id },
+        ];
+      } else if (
+        req.user?.role === "businessOwner" ||
+        req.user?.role === "business"
+      ) {
+        accessFilter.businessId = req.user.id;
+      } else if (req.user?.role !== "admin") {
+        return res.status(404).json({
+          success: false,
+          message: "Booking not found",
+        });
+      }
+
+      const booking = await Booking.findOne(accessFilter)
         .populate("userId", "fullName email phone avatar")
         .populate(
           "providerId",

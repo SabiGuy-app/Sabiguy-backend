@@ -6,7 +6,26 @@ const {
 } = require('../../../middleware/providerOnboardingAuth');
 const { uploadFile } = require('./files.controller');
 
-const upload = multer({ dest: 'uploads/' });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+});
+
+const handleUpload = (req, res, next) => {
+  upload.single('file')(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({
+        success: false,
+        message:
+          error.code === 'LIMIT_FILE_SIZE'
+            ? 'Uploaded file must be 25 MiB or smaller'
+            : error.message,
+      });
+    }
+    return next(error);
+  });
+};
 
 /**
  * @swagger
@@ -89,6 +108,8 @@ const upload = multer({ dest: 'uploads/' });
  *                 message:
  *                   type: string
  *                   example: User not found
+ *       413:
+ *         description: Uploaded file exceeds the 25 MiB per-file limit
  *       500:
  *         description: Server error
  *         content:
@@ -106,7 +127,7 @@ const upload = multer({ dest: 'uploads/' });
 router.post(
   '/:email/:category',
   providerOnboardingAuth,
-  upload.single('file'),
+  handleUpload,
   uploadFile,
 );
 

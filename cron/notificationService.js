@@ -15,8 +15,8 @@ class CronNotificationService {
   async broadcastNotificationViaHttp(room, notification) {
     try {
       const internalSecret =
-        process.env.INTERNAL_API_SECRET || "internal-secret";
-      const serverUrl = process.env.SERVER_URL || "http://localhost:5000";
+        process.env.INTERNAL_API_SECRET;
+      const serverUrl = process.env.SERVER_URL;
 
       await axios.post(
         `${serverUrl}/api/v1/notifications/broadcast`,
