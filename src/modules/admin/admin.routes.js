@@ -379,6 +379,37 @@ router.patch(
 
 /**
  * @swagger
+ * /api/v1/admin/withdrawals/{reference}/reconcile:
+ *   post:
+ *     summary: Reconcile an unresolved wallet withdrawal
+ *     tags: [Admins]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: reference
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Withdrawal status reconciled with Paystack
+ *       403:
+ *         description: Admin access required
+ *       500:
+ *         description: Withdrawal could not be reconciled
+ */
+router.post(
+  "/withdrawals/:reference/reconcile",
+  adminAuthLimiter,
+  authMiddleware,
+  onlyRole("admin"),
+  adminPaymentVerifyLimiter,
+  AdminController.reconcileWithdrawal,
+);
+
+/**
+ * @swagger
  * /api/v1/admin/login:
  *   post:
  *     summary: Admin login

@@ -64,6 +64,8 @@ const walletSchema = new mongoose.Schema(
 
     // Last transaction
     lastTransactionAt: Date,
+    lastWithdrawalAt: Date,
+    activeWithdrawalReference: String,
   },
   {
     timestamps: true,
@@ -74,7 +76,11 @@ const walletSchema = new mongoose.Schema(
 walletSchema.index({ ownerId: 1, ownerModel: 1 }, { unique: true });
 
 // Methods
-walletSchema.methods.credit = async function (amount, type = "earning") {
+walletSchema.methods.credit = async function (
+  amount,
+  type = "earning",
+  options = {},
+) {
   if (typeof amount !== "number" || isNaN(amount)) {
     throw new Error("Invalid amount for credit");
   }
@@ -86,7 +92,7 @@ walletSchema.methods.credit = async function (amount, type = "earning") {
   }
 
   this.lastTransactionAt = new Date();
-  await this.save();
+  await this.save(options);
 };
 
 walletSchema.methods.debit = async function (amount) {

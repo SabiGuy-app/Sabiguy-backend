@@ -212,6 +212,8 @@ jobs:
             DOJAH_SECRET_KEY=${{ secrets.DOJAH_SECRET_KEY }}
             DOJAH_APP_ID=${{ secrets.DOJAH_APP_ID }}
             ADMIN_CAMPAIGN_SENDER_EMAIL=${{ secrets.ADMIN_CAMPAIGN_SENDER_EMAIL }}
+            SERVER_URL=${{ secrets.SERVER_URL }}
+            INTERNAL_API_SECRET=${{ secrets.INTERNAL_API_SECRET }}
             ENVEOF
 
       - name: Deploy to EC2

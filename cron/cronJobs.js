@@ -10,6 +10,7 @@ const Booking = require("../src/modules/bookings/Bookings.model.js");
 const notificationService = require("./notificationService");
 const paymentService = require("../src/modules/payment/payment.service");
 const campaignService = require("../src/modules/campaigns/campaign.service");
+const createAutoCompleteBookingsJob = require("./autoCompleteBookings");
 
 // Connect to database
 connectToDB().catch((err) => {
@@ -146,98 +147,19 @@ cron.schedule("*/30 * * * *", async () => {
 });
 
 /**
- * AUTO-COMPLETE BOOKING AFTER 10 HOURS
- *
- * Cron job that runs every 2 hours to check for bookings that:
- * - Were marked as 'completed' more than 10 hours ago
- * - Have NOT been marked as 'user_accepted_completion' or 'disputed'
- * - Auto-marks them as 'user_accepted_completion' and sends notifications to both provider and user
- *
- * Cron pattern:(every 2 hours)
+ * Auto-complete eligible bookings and retry payouts left held after failure.
+ * Runs every two hours.
  */
-cron.schedule("0 */2 * * *", async () => {
-  try {
-    console.log(
-      `[${new Date().toISOString()}] Running: Auto-complete bookings after 10 hours`,
-    );
-
-    // Calculate 10 hours ago from now
-    const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000);
-
-    // Find bookings that meet the criteria
-    const autoCompleteBookings = await Booking.find({
-      status: "completed",
-      completedAt: { $lte: twelveHoursAgo, $exists: true },
-      disputeRaisedAt: { $exists: false },
-    })
-      .populate("userId", "fullName deviceTokens")
-      .populate("providerId", "fullName email deviceTokens");
-
-    console.log(
-      `Found ${autoCompleteBookings.length} bookings to auto-complete`,
-    );
-
-    for (const booking of autoCompleteBookings) {
-      try {
-        const userId = booking.userId._id;
-        const providerId = booking.providerId._id;
-        const bookingLabel = getBookingLabel(booking);
-        const providerName = getProviderName(booking.providerId);
-
-        // Update booking status to user_accepted_completion
-        booking.status = "user_accepted_completion";
-        await booking.save();
-
-        // Release escrow to provider (same as acceptJobCompleted endpoint)
-        let escrowReleased = false;
-        try {
-          await paymentService.releaseEscrow(booking._id, userId);
-          escrowReleased = true;
-          console.log(`✅ Escrow released for booking ${booking._id}`);
-        } catch (escrowErr) {
-          console.error(
-            `❌ Failed to release escrow for booking ${booking._id}:`,
-            escrowErr.message,
-          );
-        }
-
-        // Notify user that booking was auto-completed
-        await notificationService.notifyUser(userId, {
-          type: "booking_auto_completed",
-          title: "Job Auto-Completed",
-          body: `Your booking "${bookingLabel}" was automatically marked as completed after 12 hours with no dispute. Funds have been released to the provider.`,
-          bookingId: booking._id,
-          bookingTitle: bookingLabel,
-          status: "user_accepted_completion",
-        });
-
-        // Notify provider that booking was auto-completed and funds are released
-        await notificationService.notifyProvider(providerId, {
-          type: "booking_auto_completed",
-          title: "Job Confirmed & Funds Released",
-          body: `Your booking "${bookingLabel}" was automatically confirmed after 10 hours. The user did not dispute it, and funds have been released to your wallet.`,
-          bookingId: booking._id,
-          bookingTitle: bookingLabel,
-          amount: booking.providerReceives,
-          providerName,
-          status: "funds_released",
-          escrowReleased,
-        });
-
-        console.log(
-          `✓ Auto-completed booking ${booking._id} and notified both parties`,
-        );
-      } catch (error) {
-        console.error(
-          `✗ Error auto-completing booking ${booking._id}:`,
-          error.message,
-        );
-      }
-    }
-  } catch (error) {
-    console.error("Error in auto-complete bookings cron:", error.message);
-  }
-});
+cron.schedule(
+  "0 */2 * * *",
+  createAutoCompleteBookingsJob({
+    Booking,
+    notificationService,
+    paymentService,
+    getBookingLabel,
+    getProviderName,
+  }),
+);
 
 /**
  * PROMOTIONAL CAMPAIGN BONUS REMINDERS AND EXPIRY

@@ -1,6 +1,17 @@
-const fs = require("fs");
 const cloudinary = require("../../cloudinary.js");
 const filesRepository = require("./files.repository");
+
+const uploadBufferToCloudinary = (buffer, options) =>
+  new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(options, (error, result) => {
+      if (error) return reject(error);
+      if (!result) {
+        return reject(new Error("Cloudinary returned no upload result"));
+      }
+      return resolve(result);
+    });
+    stream.end(buffer);
+  });
 
 class NotFoundError extends Error {
   constructor(message) {
@@ -72,14 +83,10 @@ exports.uploadFile = async ({ email, rawCategory, file, userId, userRole }) => {
     throw new ValidationError("No file uploaded");
   }
 
-  const filePath = file.path;
-
-  const result = await cloudinary.uploader.upload(filePath, {
+  const result = await uploadBufferToCloudinary(file.buffer, {
     folder: `SabiGuy/${role}/${category}`,
     resource_type: "auto",
   });
-
-  fs.unlinkSync(filePath);
 
   const filePayload = {
     filename: file.originalname,

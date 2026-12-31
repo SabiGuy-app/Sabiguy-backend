@@ -331,6 +331,17 @@ class WalletController {
 
   async getPlatformSummary(req, res) {
     try {
+      const adminRole = req.user?.adminRole || "operations_admin";
+      if (
+        req.user?.role !== "admin" ||
+        !["finance_admin", "super_admin"].includes(adminRole)
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Finance admin access required",
+        });
+      }
+
       const { page, limit, type } = req.query;
 
       const result = await WalletService.getPlatformSummary({

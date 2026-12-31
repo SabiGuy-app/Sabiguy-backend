@@ -662,6 +662,7 @@ router.get(
  * /api/v1/bookings/{id}:
  *   get:
  *     summary: Get booking details
+ *     description: Available to admins and users assigned to the booking as its buyer, provider, or business.
  *     tags: [Bookings]
  *     security:
  *       - bearerAuth: []

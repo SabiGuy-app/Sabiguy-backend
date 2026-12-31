@@ -9,6 +9,48 @@ const geolocationService = require('../../services/geolocation.service');
 const { sendNinSubmittedEmail } = require('../../config/emailVerification');
 const { getPagination } = require('../../shared/utils/pagination');
 
+const USER_RESPONSE_EXCLUDED_FIELDS = [
+  'password',
+  'otp',
+  'otpExpiresAt',
+  'resetOtp',
+  'resetOtpExpires',
+  'accountDeletionOtp',
+  'accountDeletionOtpExpiresAt',
+  'accountDeletionOtpVerified',
+  'lastVerificationOtpSentAt',
+  'lastResetOtpSentAt',
+  'emailVerificationExpires',
+  'refreshToken',
+  'refreshTokenExpiresAt',
+  'fcmToken',
+  'nin',
+  'ninSlip',
+  'ninImage',
+  'ninDetails',
+  'ninVerificationAttempted',
+  'ninVerificationInProgress',
+  'ninVerificationStartedAt',
+  'ninReverificationAttempts',
+  'ninReverificationLocked',
+  'ninVerified',
+  'ninVerifiedAt',
+  'bankName',
+  'bankCode',
+  'accountNumber',
+  'accountName',
+  'verifyOnly',
+  'paystackRecipientCode',
+  'payoutAccount',
+  'payoutSchedule',
+];
+
+const getUserResponseExclusionProjection = () =>
+  Object.fromEntries(USER_RESPONSE_EXCLUDED_FIELDS.map((field) => [field, 0]));
+
+const getUserResponseExclusionSelection = () =>
+  USER_RESPONSE_EXCLUDED_FIELDS.map((field) => `-${field}`).join(' ');
+
 class BuyerProfileValidationError extends Error {
   constructor(message) {
     super(message);
@@ -96,12 +138,7 @@ const getAllBuyers = async (req) => {
           {
             $project: {
               bookingStats: 0,
-              password: 0,
-              otp: 0,
-              otpExpiresAt: 0,
-              resetOtp: 0,
-              resetOtpExpires: 0,
-              refreshToken: 0,
+              ...getUserResponseExclusionProjection(),
               __v: 0,
             },
           },
@@ -203,12 +240,7 @@ const getAllProviders = async (req) => {
           {
             $project: {
               bookingStats: 0,
-              password: 0,
-              otp: 0,
-              otpExpiresAt: 0,
-              resetOtp: 0,
-              resetOtpExpires: 0,
-              refreshToken: 0,
+              ...getUserResponseExclusionProjection(),
               __v: 0,
             },
           },
@@ -237,13 +269,13 @@ const getAllUsers = async (req) => {
 
   const [result] = await Buyer.aggregate([
     { $addFields: { userType: 'buyer' } },
-    { $project: { password: 0, __v: 0 } },
+    { $project: { ...getUserResponseExclusionProjection(), __v: 0 } },
     {
       $unionWith: {
         coll: 'providers',
         pipeline: [
           { $addFields: { userType: 'provider' } },
-          { $project: { password: 0, __v: 0 } },
+          { $project: { ...getUserResponseExclusionProjection(), __v: 0 } },
         ],
       },
     },
@@ -272,9 +304,9 @@ const getAllUsers = async (req) => {
 
 const getUserByEmail = async (email) => {
   const normalizedEmail = String(email || '').trim().toLowerCase();
-  const buyer = await Buyer.findOne({ email: normalizedEmail }).select('-password').lean();
-  const provider = await Provider.findOne({ email: normalizedEmail }).select('-password').lean();
-  const business = await Business.findOne({ email: normalizedEmail }).select('-password').lean();
+  const buyer = await Buyer.findOne({ email: normalizedEmail }).select(getUserResponseExclusionSelection()).lean();
+  const provider = await Provider.findOne({ email: normalizedEmail }).select(getUserResponseExclusionSelection()).lean();
+  const business = await Business.findOne({ email: normalizedEmail }).select(getUserResponseExclusionSelection()).lean();
   const account = buyer || provider || business;
   if (!account) return null;
   if (provider && account === provider) {
@@ -312,9 +344,9 @@ const getUserById = async (id) => {
     throw error;
   }
 
-  const buyer = await Buyer.findById(id).select('-password');
-  const provider = await Provider.findById(id).select('-password');
-  const business = await Business.findById(id).select('-password');
+  const buyer = await Buyer.findById(id).select(getUserResponseExclusionSelection());
+  const provider = await Provider.findById(id).select(getUserResponseExclusionSelection());
+  const business = await Business.findById(id).select(getUserResponseExclusionSelection());
   if (provider) {
     const products = await Product.find({
       ownerType: 'provider',

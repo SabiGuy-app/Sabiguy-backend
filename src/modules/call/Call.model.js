@@ -11,7 +11,7 @@ const callSchema = new mongoose.Schema(
     receiverType: { type: String, enum: ["buyer", "provider", "businessOwner"], required: true },
     offer: { type: mongoose.Schema.Types.Mixed, required: true },
     iceServers: { type: [mongoose.Schema.Types.Mixed], default: [] },
-    status: { type: String, enum: ["ringing", "accepted", "rejected", "cancelled", "expired"], default: "ringing", index: true },
+    status: { type: String, enum: ["ringing", "accepted", "rejected", "cancelled", "ended", "expired"], default: "ringing", index: true },
     expiresAt: { type: Date, required: true, index: true },
   },
   { timestamps: true },

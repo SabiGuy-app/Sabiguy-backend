@@ -1237,6 +1237,33 @@ class AdminController {
     }
   }
 
+  async reconcileWithdrawal(req, res) {
+    try {
+      if (req.user?.role !== 'admin') {
+        return res.status(403).json({ message: 'Admin access required' });
+      }
+
+      const { reference } = req.params;
+      if (!reference) {
+        return res.status(400).json({ message: 'Withdrawal reference is required' });
+      }
+
+      const result = await paymentService.reconcileWithdrawal(reference);
+      return res.status(200).json({
+        success: true,
+        message: `Withdrawal is ${result.status}`,
+        data: result,
+      });
+    } catch (error) {
+      console.error('Admin withdrawal reconciliation error:', error);
+      return res.status(500).json({
+        success: false,
+        message: 'Error reconciling withdrawal',
+        error: error.message,
+      });
+    }
+  }
+
   async disputeKyc(req, res) {
     try {
       if (req.user?.role !== 'admin') {

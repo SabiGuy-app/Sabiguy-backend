@@ -1,6 +1,5 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("fs");
 
 const cloudinary = require("../src/cloudinary");
 const filesRepository = require("../src/modules/files/files.repository");
@@ -12,10 +11,10 @@ test("file uploads are resolved by authenticated role and account ID", async () 
     findProviderByEmail: filesRepository.findProviderByEmail,
     createFile: filesRepository.createFile,
     pushFileToProvider: filesRepository.pushFileToProvider,
-    cloudinaryUpload: cloudinary.uploader.upload,
-    unlinkSync: fs.unlinkSync,
+    cloudinaryUploadStream: cloudinary.uploader.upload_stream,
   };
   let uploadedFolder;
+  let uploadedBuffer;
 
   filesRepository.findBusinessByEmail = async () => {
     assert.fail("provider upload must not resolve a same-email business first");
@@ -26,30 +25,38 @@ test("file uploads are resolved by authenticated role and account ID", async () 
     ...payload,
   });
   filesRepository.pushFileToProvider = async () => {};
-  cloudinary.uploader.upload = async (filePath, options) => {
-    uploadedFolder = options.folder;
-    return { secure_url: "https://cdn.example/identity.png", resource_type: "image" };
-  };
-  fs.unlinkSync = () => {};
+  cloudinary.uploader.upload_stream = (options, callback) => ({
+    end(buffer) {
+      uploadedFolder = options.folder;
+      uploadedBuffer = buffer;
+      callback(null, {
+        secure_url: "https://cdn.example/identity.png",
+        resource_type: "image",
+      });
+    },
+  });
 
   try {
     const savedFile = await filesService.uploadFile({
       email: "provider@example.com",
       rawCategory: "identity_docs",
-      file: { path: "temporary-upload", originalname: "identity.png" },
+      file: {
+        buffer: Buffer.from("image-data"),
+        originalname: "identity.png",
+      },
       userId: "provider-id",
       userRole: "provider",
     });
 
     assert.equal(uploadedFolder, "SabiGuy/provider/identity_docs");
+    assert.deepEqual(uploadedBuffer, Buffer.from("image-data"));
     assert.equal(savedFile.provider, "provider-id");
   } finally {
     filesRepository.findBusinessByEmail = originals.findBusinessByEmail;
     filesRepository.findProviderByEmail = originals.findProviderByEmail;
     filesRepository.createFile = originals.createFile;
     filesRepository.pushFileToProvider = originals.pushFileToProvider;
-    cloudinary.uploader.upload = originals.cloudinaryUpload;
-    fs.unlinkSync = originals.unlinkSync;
+    cloudinary.uploader.upload_stream = originals.cloudinaryUploadStream;
   }
 });
 
@@ -62,7 +69,10 @@ test("file uploads reject an email that resolves to a different authenticated ac
       filesService.uploadFile({
         email: "provider@example.com",
         rawCategory: "identity_docs",
-        file: { path: "temporary-upload", originalname: "identity.png" },
+        file: {
+          buffer: Buffer.from("image-data"),
+          originalname: "identity.png",
+        },
         userId: "provider-id",
         userRole: "provider",
       }),
